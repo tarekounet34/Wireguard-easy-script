@@ -7,23 +7,22 @@
 $ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
 
 function Convert-ToLF {
-    param (
-        [string]$FilePath
-    )
-    $dos2unix = $null
-    # Chemin prioritaire pour Windows/Git Bash
-    if (Test-Path 'C:/Program Files/Git/usr/bin/dos2unix.exe') {
-        $dos2unix = 'C:/Program Files/Git/usr/bin/dos2unix.exe'
-    } elseif (Get-Command dos2unix -ErrorAction SilentlyContinue) {
-        $dos2unix = 'dos2unix'
-    } elseif (Test-Path 'C:/Program Files/Git/usr/bin/dos2unix') {
-        $dos2unix = 'C:/Program Files/Git/usr/bin/dos2unix'
+    # Convertit un fichier en fins de ligne LF (UTF-8 sans BOM), sans dépendre de dos2unix
+    param ([string]$FilePath)
+    if (-not (Test-Path -LiteralPath $FilePath)) { return }
+    $text = [System.IO.File]::ReadAllText($FilePath)
+    $lf = $text -replace "`r`n", "`n"
+    if ($lf -ne $text) {
+        [System.IO.File]::WriteAllText($FilePath, $lf, (New-Object System.Text.UTF8Encoding $false))
     }
-    if ($dos2unix) {
-        & $dos2unix $FilePath
-    } else {
-        Write-Warning "dos2unix n'est pas installé ou introuvable. Conversion LF ignorée."
-    }
+}
+
+function Convert-AllToLF {
+    # Fichiers publiés : doivent être en LF AVANT le calcul de SHA256SUMS
+    $paths = @("CHANGELOG.md", "version.txt", "WG_EASY_VERSION") | ForEach-Object { Join-Path $ScriptRoot $_ }
+    $paths += Get-ChildItem -Path $ScriptRoot, (Join-Path $ScriptRoot "lib"), (Join-Path $ScriptRoot "lib_admin") -Filter *.sh -File |
+        ForEach-Object { $_.FullName }
+    foreach ($p in $paths) { Convert-ToLF $p }
 }
 
 function Update-Sha256Sums {
@@ -194,41 +193,8 @@ function Add-ChangelogSmart {
     # Écriture du nouveau contenu
     $newContent | Set-Content -LiteralPath $changelogPath
 
-    # Conversion LF automatique
-    Convert-ToLF $changelogPath
-    Convert-ToLF (Join-Path $ScriptRoot "version.txt")
-    Convert-ToLF (Join-Path $ScriptRoot "admin_menu.sh")
-    Convert-ToLF (Join-Path $ScriptRoot "config_wg.sh")
-
     # Mise à jour du fichier version.txt
     $newVersion | Set-Content -LiteralPath (Join-Path $ScriptRoot "version.txt")
-    Convert-ToLF (Join-Path $ScriptRoot "version.txt")
-
-    # Mise à jour de admin_menu.sh
-    $adminPath = Join-Path $ScriptRoot "admin_menu.sh"
-    if (Test-Path $adminPath) {
-        $adminContent = Get-Content -LiteralPath $adminPath
-        $updated = $false
-        
-        for ($i = 0; $i -lt $adminContent.Length; $i++) {
-            # Mise à jour de la ligne de version dans les commentaires
-            if ($adminContent[$i] -match '^# Version: \d+\.\d+\.\d+') {
-                $adminContent[$i] = "# Version: $newVersion"
-                $updated = $true
-            }
-            # Mise à jour de la variable DEFAULT_VERSION
-            elseif ($adminContent[$i] -match '^readonly DEFAULT_VERSION="[^"]*"') {
-                $adminContent[$i] = 'readonly DEFAULT_VERSION="' + $newVersion + '"'
-                $updated = $true
-            }
-        }
-        
-        if ($updated) {
-            $adminContent | Set-Content -LiteralPath $adminPath
-            Convert-ToLF $adminPath
-            Write-Host "📝 Fichier admin_menu.sh mis à jour" -ForegroundColor Green
-        }
-    }
 
     # Mise à jour de config_wg.sh
     $configPath = Join-Path $ScriptRoot "config_wg.sh"
@@ -247,11 +213,11 @@ function Add-ChangelogSmart {
         
         if ($updated) {
             $configContent | Set-Content -LiteralPath $configPath
-            Convert-ToLF $configPath
             Write-Host "📝 Fichier config_wg.sh mis à jour" -ForegroundColor Green
         }
     }
 
+    Convert-AllToLF
     Update-Sha256Sums
     Write-Host "🔐 Fichier SHA256SUMS régénéré" -ForegroundColor Green
 
@@ -284,30 +250,25 @@ function Start-GitWorkflow {
    
     Write-Host "`n🚀 Démarrage du workflow Git automatique..." -ForegroundColor Cyan
     
-    # Conversion en LF (format Unix) pour tous les .sh avant le commit/push
-    # Conversion en LF (format Unix) pour tous les .sh avant le commit/push (dans le répertoire du script)
-    if (Get-Command bash -ErrorAction SilentlyContinue) {
-        & bash -c "find '$ScriptRoot' -type f -name '*.sh' -exec dos2unix {} \;"
-    } else {
-        foreach ($folder in @(Join-Path $ScriptRoot '.', Join-Path $ScriptRoot 'lib_admin', Join-Path $ScriptRoot 'lib')) {
-            if (Test-Path $folder) {
-                Get-ChildItem -Path $folder -Recurse -Filter *.sh | ForEach-Object {
-                    if (Get-Command dos2unix -ErrorAction SilentlyContinue) {
-                        dos2unix $_.FullName
-                    } else {
-                        (Get-Content -LiteralPath $_.FullName) | Set-Content -LiteralPath $_.FullName
-                    }
-                }
-            }
-        }
-    }
-
     # Vérification que nous sommes dans un repo Git
     # Exécuter les commandes Git dans le dossier du script
     Push-Location $ScriptRoot
     try {
         if (-not (Test-Path ".git")) {
             Write-Host "❌ Erreur : Ce dossier n'est pas un repository Git." -ForegroundColor Red
+            return
+        }
+
+        # Les releases se publient uniquement depuis main
+        $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+        if ($branch -ne "main") {
+            Write-Host "❌ Branche courante : $branch. Fusionnez dans main avant de publier une release." -ForegroundColor Red
+            return
+        }
+
+        # Un tag publié ne doit jamais être réécrit (les clients téléchargent depuis ce tag)
+        if (git tag -l "v$version") {
+            Write-Host "❌ Le tag v$version existe déjà. Créez une nouvelle version plutôt que de le réécrire." -ForegroundColor Red
             return
         }
 
@@ -344,14 +305,6 @@ function Start-GitWorkflow {
         
         # 4. Création du tag
         Write-Host "`n🏷️  Création du tag v$version..." -ForegroundColor Yellow
-        
-        # Vérifier si le tag existe déjà
-        $existingTag = git tag -l "v$version"
-        if ($existingTag) {
-            Write-Host "⚠️  Le tag v$version existe déjà. Suppression de l'ancien tag..." -ForegroundColor Yellow
-            git tag -d "v$version"
-            git push origin ":refs/tags/v$version" 2>$null
-        }
         
         # Récupérer la dernière version avant incrément
         $lastVersion = Get-LastVersion
@@ -470,23 +423,3 @@ do {
         default { Write-Host "❌ Choix invalide. Réessaie." }
     }
 } while ($choice -ne "0")
-
-function Convert-ToLF {
-    param (
-        [string]$FilePath
-    )
-    $dos2unix = $null
-    # Chemin prioritaire pour Windows/Git Bash
-    if (Test-Path 'C:/Program Files/Git/usr/bin/dos2unix.exe') {
-        $dos2unix = 'C:/Program Files/Git/usr/bin/dos2unix.exe'
-    } elseif (Get-Command dos2unix -ErrorAction SilentlyContinue) {
-        $dos2unix = 'dos2unix'
-    } elseif (Test-Path 'C:/Program Files/Git/usr/bin/dos2unix') {
-        $dos2unix = 'C:/Program Files/Git/usr/bin/dos2unix'
-    }
-    if ($dos2unix) {
-        & $dos2unix $FilePath
-    } else {
-        Write-Warning "dos2unix n'est pas installé ou introuvable. Conversion LF ignorée."
-    }
-}
