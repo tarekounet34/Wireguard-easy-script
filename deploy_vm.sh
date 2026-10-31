@@ -38,6 +38,13 @@ case "$RUN" in
     *) echo "❌ -r attend 'admin' ou 'config'"; exit 1 ;;
 esac
 
+for cmd in ssh tar; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "❌ '$cmd' introuvable. Installez-le : sudo apt install -y openssh-client tar"
+        exit 1
+    fi
+done
+
 cd "$(dirname "$(readlink -f "$0")")"
 
 if [[ $CHECK -eq 1 ]]; then
