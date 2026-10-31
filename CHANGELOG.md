@@ -1,5 +1,13 @@
 # 📦 Wireguard Easy Script
 
+### [1.0.0] - 2026-10-31
+
+#### ✅ Ajouté
+- refonte
+
+#### 🔄 Modifié
+- optimisation
+
 ### [0.31.1] - 2026-10-31
 
 
