@@ -150,7 +150,7 @@ auto_update_on_startup() {
 
 # Exécuter la mise à jour automatique seulement si le script est lancé directement
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    auto_update_on_startup "$@"
+    [[ "${WG_SKIP_UPDATE:-0}" == "1" ]] && echo "⏭️  Mise à jour automatique désactivée (WG_SKIP_UPDATE=1)" || auto_update_on_startup "$@"
 fi
 
 ##############################

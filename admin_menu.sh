@@ -66,7 +66,7 @@ auto_update_if_needed() {
     fi
 }
 
-auto_update_if_needed "$@"
+[[ "${WG_SKIP_UPDATE:-0}" == "1" ]] || auto_update_if_needed "$@"
 
 # Chargement des modules (utils en premier : couleurs et fonctions communes)
 for f in "${LIB_ADMIN_FILES[@]}"; do
