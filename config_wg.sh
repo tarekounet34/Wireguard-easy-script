@@ -32,7 +32,7 @@ WG_CONF_DIR="$DOCKER_WG_DIR/config"
 export GITHUB_USER GITHUB_REPO BRANCH
 
 # Version par défaut pour fallback
-readonly DEFAULT_VERSION="0.31.0"
+readonly DEFAULT_VERSION="0.31.1"
 
 ##############################
 #   FONCTIONS UTILITAIRES    #
