@@ -1,286 +1,87 @@
-# Wireguard Easy Script - Documentation
+# Wireguard Easy Script
 
-## 📋 Table des matières
+Menus en mode texte (whiptail) pour installer et administrer un serveur VPN
+[wg-easy](https://github.com/wg-easy/wg-easy) sous Debian, sans taper de commandes.
 
-- [Vue d'ensemble](#vue-densemble)
-- [Scripts principaux](#scripts-principaux)
-- [Installation](#installation)
-- [Utilisation](#utilisation)
-- [Fonctionnalités](#fonctionnalités)
-- [Configuration](#configuration)
-- [Dépannage](#dépannage)
-- [Contribution](#contribution)
+Le projet contient deux outils :
 
-## 🎯 Vue d'ensemble
+| Script | Lancé par | Rôle |
+|---|---|---|
+| `admin_menu.sh` | root | Administration de la machine : utilisateurs, Docker, réseau, SSH, pare-feu, mises à jour, alimentation |
+| `config_wg.sh` | l'utilisateur WireGuard | Gestion du service wg-easy : installation, démarrage, mise à jour, ports, journaux, sauvegardes |
 
-**Wireguard Easy Script** est une suite d'outils d'administration pour simplifier la gestion de serveurs WireGuard via une interface en ligne de commande intuitive. Le projet comprend deux scripts principaux complémentaires :
+## Installation
 
-- **`admin_menu.sh`** : Menu d'administration technique avancé
-- **`config_wg.sh`** : Configuration et initialisation du système WireGuard
-
-## 🔧 Scripts principaux
-
-### 📊 admin_menu.sh
-
-Menu d'administration technique avancé pour la gestion complète de l'environnement WireGuard.
-
-**Fonctionnalités principales :**
-- 🔐 Gestion des utilisateurs et accès
-- 🐳 Administration Docker et conteneurs
-- 🛡️ Monitoring et diagnostics système
-- 🔄 Mise à jour automatique
-- 🧹 Maintenance et nettoyage système
-- 📈 Surveillance des performances
-
-**Prérequis :**
-- Droits root/sudo
-- Docker installé (installation automatique si absent)
-- Connexion internet pour les mises à jour
-
-### ⚙️ config_wg.sh
-
-Script de configuration et d'initialisation pour l'environnement WireGuard.
-
-**Fonctionnalités principales :**
-- 📥 Téléchargement et mise à jour des modules
-- 🔄 Gestion des versions (script + WG-Easy)
-- 📋 Configuration automatique des chemins
-- 🔍 Détection automatique de l'environnement Docker
-- 📝 Gestion du changelog et versioning
-
-## 🚀 Installation
-
-### Installation automatique (recommandée)
-
-Le script principal **se configure automatiquement lors de la création d'un utilisateur WireGuard**. Aucune installation manuelle n'est requise pour l'utilisation standard.
+Sur une Debian (12 ou 13), en root :
 
 ```bash
-# Le script s'installe et se configure automatiquement
-# lors de la première utilisation ou création d'utilisateur
+apt-get install -y curl
+mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
+curl -fsSLO https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/admin_menu.sh
+bash admin_menu.sh
 ```
 
-### Installation manuelle du menu d'administration
+Au premier lancement, le script télécharge le reste du projet depuis la dernière
+version publiée et vérifie chaque fichier avec `SHA256SUMS`. Il propose ensuite
+d'installer Docker s'il est absent.
 
-Pour accéder au **menu d'administration avancé**, installation manuelle uniquement :
+Créez ensuite un utilisateur depuis **Utilisateurs → Ajouter** : le gestionnaire
+WireGuard (`config_wg.sh`) est installé dans son dossier et se lance
+automatiquement à sa connexion.
 
-```bash
-# Télécharger le menu d'administration
-wget https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/admin_menu.sh
+## admin_menu.sh
 
-# Permissions d'exécution
-chmod +x admin_menu.sh
+- **Utilisateurs** : création (mot de passe saisi ou généré), mot de passe, groupes,
+  verrouillage, expiration, clés SSH, installation du gestionnaire WireGuard,
+  lancement automatique, suppression
+- **Docker et WireGuard** : installation de Docker depuis le dépôt officiel,
+  état des containers, réinitialisation complète de WireGuard (avec sauvegarde)
+- **Système** : mise à jour des paquets, nettoyage, nom de la machine, journal du script
+- **Réseau** : IP fixe ou DHCP (ifupdown), redémarrage du réseau
+- **SSH** : clés autorisées par compte, port, connexion root, authentification
+  par mot de passe (refusée tant qu'aucune clé n'existe), service
+- **Pare-feu et sécurité** : UFW préconfiguré (SSH + WireGuard), Fail2ban pour SSH,
+  mises à jour de sécurité automatiques
+- **Alimentation** : redémarrage/arrêt immédiat ou programmé (dans X minutes,
+  à une heure, à une date)
 
-# Lancer le menu d'administration (nécessite sudo)
-sudo ./admin_menu.sh
-```
+## config_wg.sh
 
-## Installation manuelle
+- Configuration initiale guidée (ports, mode HTTP ou HTTPS via reverse proxy)
+- Démarrer / arrêter / redémarrer le service
+- Mise à jour du container vers la version validée par le projet, avec
+  sauvegarde automatique et retour arrière en cas d'échec
+- Test d'accès et adresse de l'interface web
+- Journaux du container
+- Changement des ports web et WireGuard
+- Sauvegarde et restauration des clients et réglages (10 dernières conservées
+  dans `~/docker-wireguard/backups/`)
 
-Téléchargez le script principal et le dossier de modules :
-
-```bash
-wget https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/admin_menu.sh
-mkdir -p lib_admin
-for f in ssh.sh user_management.sh power.sh user.sh network.sh maintenance.sh docker.sh utils.sh; do \
-  wget https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/lib_admin/$f -O lib_admin/$f; \
-done
-```
-
-### Installation complète depuis le repository
-
-```bash
-# Cloner le repository complet (développeurs/contributeurs)
-git clone https://github.com/tarekounet/Wireguard-easy-script.git
-cd Wireguard-easy-script
-
-# Rendre les scripts exécutables
-chmod +x admin_menu.sh config_wg.sh
-
-# Lancer l'administration
-sudo ./admin_menu.sh
-```
-
-## 📚 Utilisation
-
-### Lancement du menu d'administration
-
-```bash
-sudo ./admin_menu.sh
-```
-
-**Menus disponibles :**
-1. **👤 Gestion des utilisateurs** - Création, suppression, modification des accès
-2. **🐳 Administration Docker** - Gestion des conteneurs WireGuard
-3. **🛡️ Sécurité** - Configuration firewall et certificats
-4. **📊 Monitoring** - Surveillance système et réseau
-5. **🧹 Maintenance** - Nettoyage et optimisation
-6. **🔄 Mise à jour** - Updates automatiques et manuelles
-
-### Configuration initiale
-
-```bash
-# Le script config_wg.sh est appelé automatiquement
-# Ou lancé manuellement pour la configuration
-./config_wg.sh
-```
-
-## ⚡ Fonctionnalités
-
-### 🔄 Mises à jour automatiques
-
-- **Auto-update** : Vérification automatique des nouvelles versions
-- **Modules** : Mise à jour des bibliothèques depuis GitHub
-- **WG-Easy** : Surveillance des versions du conteneur WireGuard
-- **Rollback** : Sauvegarde automatique avant mise à jour
-
-### 🎨 Interface utilisateur
-
-- **Couleurs** : Interface colorée pour une meilleure lisibilité
-- **Navigation** : Menus intuitifs avec navigation par touches
-- **Validation** : Contrôles de saisie et confirmations
-- **Messages** : Feedback détaillé des opérations
-
-### 🛡️ Sécurité
-
-- **Permissions** : Vérification des droits root
-- **Validation** : Contrôle des entrées utilisateur
-- **Backup** : Sauvegarde automatique des configurations
-- **Logs** : Journalisation des actions administratives
-
-## 📁 Structure du projet
+## Fichiers
 
 ```
-Wireguard-easy-script/
-├── admin_menu.sh           # Menu principal d'administration
-├── config_wg.sh           # Configuration et initialisation
-├── lib/                   # Modules et bibliothèques
-│   ├── utils.sh          # Fonctions utilitaires
-│   ├── docker.sh         # Gestion Docker
-│   └── menu.sh           # Interface utilisateur
-├── version.txt           # Version actuelle
-├── WG_EASY_VERSION      # Version WG-Easy
-├── CHANGELOG.md         # Historique des modifications
-└── README.md           # Documentation
+~/docker-wireguard/docker-compose.yml   configuration wg-easy de l'utilisateur
+~/docker-wireguard/backups/             sauvegardes du volume wg-easy
+~/wireguard-script-manager/             gestionnaire WireGuard de l'utilisateur
+/var/log/wireguard-easy-script.log      journal des actions d'administration
 ```
 
-## ⚙️ Configuration
+## Mises à jour du script
 
-### Variables d'environnement
+Chaque lancement compare la version locale à `version.txt` sur GitHub. Une
+nouvelle version est téléchargée depuis son tag `vX.Y.Z` et n'est installée que
+si tous les fichiers correspondent à `SHA256SUMS`. Pour tester une copie locale
+sans qu'elle soit remplacée : `WG_SKIP_UPDATE=1 ./admin_menu.sh`.
 
-Le script `config_wg.sh` configure automatiquement :
+L'interface utilise whiptail. Pour forcer le mode texte simple : `WG_UI=text`.
 
-```bash
-GITHUB_USER="tarekounet"
-GITHUB_REPO="Wireguard-easy-script"
-BRANCH="main"
-USER_HOME="$HOME"
-DOCKER_WG_DIR="$HOME/docker-wireguard"
-```
+## Développement
 
-### Chemins de recherche Docker
+- `deploy_vm.sh` : copie la version locale sur une VM de test par SSH
+  (`./deploy_vm.sh -r admin root@IP`)
+- `update_changelog.ps1` : changelog, numéro de version, `SHA256SUMS`, tag et push
+- La CI vérifie la syntaxe (ShellCheck) et, sur les tags, `SHA256SUMS` et `version.txt`
 
-Le script recherche automatiquement dans :
-- `$HOME/docker-wireguard`
-- `./docker-wireguard`
-- `../docker-wireguard`
-- `$HOME/wireguard-script-manager/docker-wireguard`
+## Licence
 
-### Fichiers de configuration
-
-- **docker-compose.yml** : Configuration Docker WireGuard
-- **version.txt** : Version du script
-- **WG_EASY_VERSION** : Version du conteneur WG-Easy
-
-## 🔧 Dépannage
-
-### Problèmes courants
-
-**Erreur de permissions :**
-```bash
-# Solution
-sudo ./admin_menu.sh
-```
-
-**Docker non installé :**
-```bash
-# Installation automatique via le script ou manuelle
-curl -fsSL https://get.docker.com | sh
-```
-
-**Modules manquants :**
-```bash
-# Mise à jour forcée des modules
-./config_wg.sh
-```
-
-**Problème de connexion GitHub :**
-```bash
-# Vérifier la connectivité
-curl -I https://github.com
-```
-
-### Logs et diagnostic
-
-```bash
-# Vérifier les logs Docker
-docker logs wg-easy
-
-# Status des conteneurs
-docker ps -a
-
-# Espace disque
-df -h
-```
-
-## 🤝 Contribution
-
-### Comment contribuer
-
-1. **Fork** le repository
-2. **Clone** votre fork
-3. **Créer** une branche pour votre fonctionnalité
-4. **Commiter** vos changements
-5. **Push** vers votre fork
-6. **Créer** une Pull Request
-
-### Standards de code
-
-- **Bash** : Respect des bonnes pratiques
-- **Commentaires** : Code documenté en français
-- **Variables** : Nommage en MAJUSCULES pour les constantes
-- **Fonctions** : Nommage en snake_case
-- **Tests** : Validation avant soumission
-
-### Issues et support
-
-- **GitHub Issues** : Rapporter les bugs
-- **Discussions** : Questions et suggestions
-- **Wiki** : Documentation avancée
-
-## 📄 Licence
-
-Ce projet est sous licence MIT. Voir le fichier [LICENSE](LICENSE) pour plus de détails.
-
-## 👥 Auteurs
-
-- **Tarek.E** - Développeur principal
-- **Contributeurs** - Voir [CONTRIBUTORS.md](CONTRIBUTORS.md)
-
-## 🔗 Liens utiles
-
-- [Repository GitHub](https://github.com/tarekounet/Wireguard-easy-script)
-- [WG-Easy Documentation](https://github.com/wg-easy/wg-easy)
-- [WireGuard Official](https://www.wireguard.com/)
-- [Docker Documentation](https://docs.docker.com/)
-
----
-
-## 📊 Statistiques du projet
-
-<!-- Badge dynamique : affiche la dernière release (ou tag) publiée sur GitHub -->
-![Version](https://img.shields.io/github/v/release/tarekounet/Wireguard-easy-script?label=version&color=blue&sort=semver)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
-![Shell](https://img.shields.io/badge/shell-Bash-yellow)
-
-**Dernière mise à jour :** Août 2025
+Voir [LICENSE](LICENSE).

@@ -1,108 +1,96 @@
 #!/bin/bash
-##############################
-#      CONSTANTES            #
-##############################
+# Gestion du service wg-easy : configuration, cycle de vie, mise à jour,
+# ports, journaux, sauvegarde et restauration du volume.
+# Aucun effet de bord au chargement : admin_menu.sh réutilise aussi ce module.
 
-# Chemins définis par config_wg.sh ; valeurs de repli si le module est chargé seul
-: "${DOCKER_WG_DIR:=$HOME/docker-wireguard}"
-: "${DOCKER_COMPOSE_FILE:=$DOCKER_WG_DIR/docker-compose.yml}"
+WG_CONTAINER="wg-easy"
+WG_IMAGE_REPO="ghcr.io/wg-easy/wg-easy"
+WG_DEFAULT_VERSION="15.2.2"
+WG_DEFAULT_WEB_PORT=51821
+WG_DEFAULT_UDP_PORT=51820
+WG_BACKUP_KEEP=10
 
-# Fonction pour vérifier et créer le dossier avec les bonnes permissions
-ensure_docker_dir() {
-    if [[ ! -d "$DOCKER_WG_DIR" ]]; then
-        echo "📁 Création du répertoire docker-wireguard..."
-        if ! mkdir -p "$DOCKER_WG_DIR" 2>/dev/null; then
-            log_error "Impossible de créer le répertoire $DOCKER_WG_DIR" 2>/dev/null || echo "ERREUR: Impossible de créer $DOCKER_WG_DIR"
-            echo "❌ Permissions insuffisantes pour créer le répertoire"
-            echo "💡 Veuillez créer manuellement le répertoire et ajuster les permissions :"
-            echo "   mkdir -p \"$DOCKER_WG_DIR\""
-            echo "   chown -R $USER:$USER \"$DOCKER_WG_DIR\""
-            echo "   chmod -R 755 \"$DOCKER_WG_DIR\""
-            return 1
-        fi
-    fi
-    
-    # Vérifier les permissions d'écriture
-    if [[ ! -w "$DOCKER_WG_DIR" ]]; then
-        log_error "Pas de droits d'écriture sur $DOCKER_WG_DIR" 2>/dev/null || echo "ERREUR: Pas de droits d'écriture sur $DOCKER_WG_DIR"
-        echo "❌ Permissions insuffisantes"
-        echo "💡 Veuillez ajuster les permissions manuellement :"
-        echo "   chown -R $USER:$USER \"$DOCKER_WG_DIR\""
-        echo "   chmod -R 755 \"$DOCKER_WG_DIR\""
-        return 1
-    fi
-        
-    return 0
+# Chemins pour un dossier personnel donné (compatibles avec les versions précédentes)
+wg_set_paths() {
+    local home="${1:-$(real_user_home)}"
+    DOCKER_WG_DIR="$home/docker-wireguard"
+    DOCKER_COMPOSE_FILE="$DOCKER_WG_DIR/docker-compose.yml"
+    WG_BACKUP_DIR="$DOCKER_WG_DIR/backups"
 }
 
-# Vérifier et créer le dossier
-if ! ensure_docker_dir; then
-    echo "❌ Impossible de configurer le répertoire docker-wireguard"
-    echo "Vérifiez vos permissions ou contactez l'administrateur système"
-    exit 1
-fi
+compose() { compose_file "$DOCKER_COMPOSE_FILE" "$@"; }
 
 ##############################
-#   CONFIGURATION PRINCIPALE #
+#   LECTURE DE L'ÉTAT        #
 ##############################
-cancel_config() {
-    trap - SIGINT
-    echo -e "\n\e[1;31mConfiguration annulée par l'utilisateur.\e[0m"
-    if [[ "$DOCKER_COMPOSE_CREATED" == "1" && -f "$DOCKER_COMPOSE_FILE" ]]; then
-        read -p $'Voulez-vous supprimer le fichier docker-compose.yml créé ? (o/N) : ' CONFIRM_DEL
-        if [[ "$CONFIRM_DEL" =~ ^[oO]$ ]]; then
-            rm -rf "$DOCKER_COMPOSE_FILE" "${DOCKER_WG_DIR}/config"
-            echo -e "\e[1;31mLe fichier docker-compose.yml créé a été supprimé.\e[0m"
-        else
-            echo -e "\e[1;33mLe fichier docker-compose.yml a été conservé.\e[0m"
-        fi
-    fi
-    exit 1
+
+wg_is_configured() { [[ -f "$DOCKER_COMPOSE_FILE" ]]; }
+
+# running | exited | created | restarting | ... ou vide si absent
+wg_status() { docker inspect -f '{{.State.Status}}' "$WG_CONTAINER" 2>/dev/null; }
+
+wg_uptime_seconds() {
+    local started
+    started="$(docker inspect -f '{{.State.StartedAt}}' "$WG_CONTAINER" 2>/dev/null)" || return 1
+    started="$(date -d "$started" +%s 2>/dev/null)" || return 1
+    echo $(( $(date +%s) - started ))
 }
 
-configure_values() {
-    # Fonction d'annulation (Ctrl+C) pendant la création
-    trap cancel_config SIGINT
+wg_compose_value() {
+    # $1 = expression sed qui extrait la valeur dans \1
+    [[ -f "${2:-$DOCKER_COMPOSE_FILE}" ]] || return 1
+    sed -n "$1" "${2:-$DOCKER_COMPOSE_FILE}" | head -n1
+}
+wg_web_port()  { wg_compose_value 's/^[[:space:]]*-[[:space:]]*PORT=\([0-9]*\).*/\1/p' "$@"; }
+wg_udp_port()  { wg_compose_value 's/.*"\([0-9]*\):[0-9]*\/udp".*/\1/p' "$@"; }
+wg_insecure()  { wg_compose_value 's/^[[:space:]]*-[[:space:]]*INSECURE=\([a-z]*\).*/\1/p' "$@"; }
+wg_image()     { wg_compose_value 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]]*wg-easy[^[:space:]]*\).*/\1/p' "$@"; }
 
-    # Vérifier les permissions avant de commencer
-    if ! ensure_docker_dir; then
-        msg_error "Impossible d'accéder au répertoire docker-wireguard"
-        return 1
-    fi
+# Version installée : image du container, sinon celle du docker-compose.yml
+wg_local_version() {
+    local image
+    image="$(docker inspect -f '{{.Config.Image}}' "$WG_CONTAINER" 2>/dev/null)"
+    [[ -n "$image" ]] || image="$(wg_image)"
+    [[ "$image" == *:* ]] && echo "${image##*:}"
+}
 
-    # Sauvegarde de l'état initial
-    if [[ -f "$DOCKER_COMPOSE_FILE" ]]; then
-        if ! cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak" 2>/dev/null; then
-            msg_error "Impossible de créer une sauvegarde - permissions insuffisantes"
-            return 1
-        fi
-    fi
+# Dernière version validée par le projet (fichier WG_EASY_VERSION du dépôt)
+wg_remote_version() {
+    fetch_url "$RAW_BASE_URL/$BRANCH/WG_EASY_VERSION" | head -n1 | tr -d '\r\n '
+}
 
-    # Création du fichier si absent
-    if [[ ! -f "$DOCKER_COMPOSE_FILE" ]]; then
-        trap cancel_config SIGINT
-        DOCKER_COMPOSE_CREATED=1
-        echo "Création de la configuration de Wireguard..."
-        
-        # Vérifier qu'on peut écrire dans le répertoire
-        if [[ ! -w "$DOCKER_WG_DIR" ]]; then
-            msg_error "Pas de droits d'écriture dans $DOCKER_WG_DIR"
-            return 1
-        fi
-        
-        mkdir -p "${DOCKER_WG_DIR}/config"
-        cat <<EOF > "$DOCKER_COMPOSE_FILE"
+# Nom du volume monté sur /etc/wireguard
+wg_volume() {
+    local vol
+    vol="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/etc/wireguard"}}{{.Name}}{{end}}{{end}}' "$WG_CONTAINER" 2>/dev/null)"
+    echo "${vol:-$(basename "$DOCKER_WG_DIR")_etc_wireguard}"
+}
+
+wg_web_url() {
+    local scheme="http"
+    [[ "$(wg_insecure)" == "false" ]] && scheme="https"
+    echo "$scheme://$(primary_ip || echo localhost):$(wg_web_port)"
+}
+
+##############################
+#   GÉNÉRATION DU COMPOSE    #
+##############################
+
+# wg_write_compose FICHIER VERSION PORT_WEB PORT_UDP INSECURE(true|false)
+wg_write_compose() {
+    local file="$1" version="$2" web="$3" udp="$4" insecure="$5"
+    cat > "$file" <<EOF
 volumes:
   etc_wireguard:
 
 services:
   wg-easy:
     environment:
-      - PORT=51821
-      - INSECURE=true
+      - PORT=$web
+      - INSECURE=$insecure
 
-    image: ghcr.io/wg-easy/wg-easy:${WG_EASY_VERSION:-15.1.0}
-    container_name: wg-easy
+    image: $WG_IMAGE_REPO:$version
+    container_name: $WG_CONTAINER
     networks:
       wg:
         ipv4_address: 10.42.42.42
@@ -111,8 +99,8 @@ services:
       - etc_wireguard:/etc/wireguard
       - /lib/modules:/lib/modules:ro
     ports:
-      - "51820:51820/udp"
-      - "51821:51821/tcp"
+      - "$udp:$udp/udp"
+      - "$web:$web/tcp"
     restart: unless-stopped
     cap_add:
       - NET_ADMIN
@@ -134,83 +122,257 @@ networks:
       config:
         - subnet: 10.42.42.0/24
         - subnet: fdcc:ad94:bacf:61a3::/64
-
 EOF
-        echo "Fichier docker-compose.yml créé avec succès."
-        trap - SIGINT
-    else
-        DOCKER_COMPOSE_CREATED=0
-    fi
+}
 
-    CURRENT_PORT=$(grep -oP 'PORT=\K[0-9]+' "$DOCKER_COMPOSE_FILE" | head -n1)
-    msg_info "Port configuré pour l'interface web : $CURRENT_PORT"
-
-    # wg-easy v15 refuse les connexions HTTP quand INSECURE=false :
-    # ce mode n'a de sens que derrière un reverse proxy HTTPS.
-    echo ""
-    msg_info "L'interface web sera-t-elle servie derrière un reverse proxy HTTPS (Caddy, Nginx, Traefik...) ?"
-    read -p $'Reverse proxy HTTPS en place ? (o/N) : ' HAS_HTTPS
-    local scheme="http"
-    if [[ "${HAS_HTTPS,,}" == "o" ]]; then
-        sed -i "s#INSECURE=.*#INSECURE=false#" "$DOCKER_COMPOSE_FILE"
-        msg_success "INSECURE=false : l'interface web n'acceptera que HTTPS (via votre reverse proxy)."
-        scheme="https"
-    else
-        sed -i "s#INSECURE=.*#INSECURE=true#" "$DOCKER_COMPOSE_FILE"
-        msg_warn "INSECURE=true : interface web en HTTP non chiffré."
-        msg_warn "N'exposez pas le port $CURRENT_PORT sur Internet ; limitez-le au réseau local."
-    fi
-
-    echo ""
-    read -p $'Voulez-vous démarrer le service Wireguard maintenant ? (o/N) : ' START_SERVICE
-    if [[ "${START_SERVICE,,}" == "o" ]]; then
-        echo -e "\e[34m🚀 Démarrage du service Wireguard...\e[0m"
-        if compose up -d; then
-            msg_success "Service Wireguard démarré avec succès !"
-            LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-            echo -e "\e[36m🌐 Interface web : $scheme://${LOCAL_IP:-localhost}:$CURRENT_PORT\e[0m"
+# Demande un port valide et libre ; écrit le port sur stdout
+_wg_ask_port() {
+    local title="$1" text="$2" default="$3" proto="$4" current="${5:-}" port
+    while true; do
+        port="$(ui_input "$title" "$text" "$default")" || return 1
+        if ! validate_port "$port"; then
+            ui_error "$title" "Port invalide : « $port » (1-65535)."
+        elif [[ "$port" != "$current" ]] && port_in_use "$port" "$proto"; then
+            ui_error "$title" "Le port $port/$proto est déjà utilisé sur cette machine."
         else
-            msg_error "Erreur lors du démarrage du service"
+            echo "$port"; return 0
         fi
-    else
-        msg_info "Service non démarré. Vous pouvez le lancer plus tard depuis le menu principal."
+        default="$port"
+    done
+}
+
+##############################
+#   CONFIGURATION INITIALE   #
+##############################
+
+wg_init() {
+    local title="Configuration initiale"
+    if ! mkdir -p "$DOCKER_WG_DIR" 2>/dev/null || [[ ! -w "$DOCKER_WG_DIR" ]]; then
+        ui_error "$title" "Impossible d'écrire dans $DOCKER_WG_DIR.\n\nDemandez à l'administrateur :\n  chown -R $(id -un): \"$DOCKER_WG_DIR\""
+        return 1
+    fi
+
+    local version web udp insecure="true" scheme="http"
+    version="$(wg_remote_version)"; version="${version:-$WG_DEFAULT_VERSION}"
+    web="$(_wg_ask_port "$title" "Port de l'interface web (TCP) :" "$WG_DEFAULT_WEB_PORT" tcp)" || return 0
+    udp="$(_wg_ask_port "$title" "Port WireGuard (UDP), à rediriger sur votre box :" "$WG_DEFAULT_UDP_PORT" udp)" || return 0
+    if [[ "$web" == "$udp" ]]; then
+        ui_error "$title" "Les deux ports doivent être différents."
+        return 1
+    fi
+
+    if ui_yesno "$title" "L'interface web sera-t-elle servie derrière un reverse proxy HTTPS (Caddy, Nginx, Traefik...) ?\n\nwg-easy v15 refuse les connexions HTTP quand INSECURE=false : répondez Non si vous accédez à l'interface directement par son IP."; then
+        insecure="false"; scheme="https"
+    fi
+
+    local summary="Image : $WG_IMAGE_REPO:$version
+Interface web : $scheme://$(primary_ip):$web
+WireGuard : port $udp/udp
+Dossier : $DOCKER_WG_DIR"
+    [[ "$insecure" == "true" ]] && summary+="\n\n⚠️  Interface web en HTTP non chiffré : n'exposez pas le port $web sur Internet."
+    ui_yesno "$title" "$summary\n\nCréer la configuration ?" oui || return 0
+
+    if ! wg_write_compose "$DOCKER_COMPOSE_FILE" "$version" "$web" "$udp" "$insecure"; then
+        rm -f "$DOCKER_COMPOSE_FILE"
+        ui_error "$title" "Écriture de $DOCKER_COMPOSE_FILE impossible."
+        return 1
+    fi
+    log_msg INFO "compose créé : $version web=$web udp=$udp insecure=$insecure"
+
+    if ui_yesno "$title" "Configuration créée.\n\nDémarrer le service maintenant ?" oui; then
+        wg_start
     fi
 }
 
-update_wireguard_container() {
-    local local_version distant_version
-    local_version="$(get_wg_easy_local_version)"
-    distant_version="$(get_wg_easy_github_version)"
+##############################
+#   CYCLE DE VIE             #
+##############################
 
-    if [[ -z "$distant_version" ]]; then
-        msg_error "Impossible de récupérer la dernière version de WG-Easy (réseau ?)."
+wg_start() {
+    if ui_run "Démarrage de WireGuard" compose up -d; then
+        ui_ok "Service démarré" "Interface web : $(wg_web_url)"
+    fi
+}
+wg_stop()    { ui_yesno "Arrêt" "Arrêter le service WireGuard ?\n\nLes clients VPN connectés seront déconnectés." && ui_run "Arrêt de WireGuard" compose down; }
+wg_restart() { ui_run "Redémarrage de WireGuard" compose restart; }
+
+wg_logs() {
+    local tmp
+    tmp="$(mktemp)" || return 1
+    if docker logs --tail 300 --timestamps "$WG_CONTAINER" > "$tmp" 2>&1; then
+        ui_textfile "Journaux wg-easy (300 dernières lignes)" "$tmp"
+    else
+        ui_error "Journaux" "Container $WG_CONTAINER introuvable."
+    fi
+    rm -f "$tmp"
+}
+
+wg_test_access() {
+    local port code result
+    port="$(wg_web_port)"
+    code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port" 2>/dev/null)"
+    if [[ "$code" =~ ^[23] ]]; then
+        result="✅ L'interface web répond (HTTP $code)."
+    elif [[ "$(wg_insecure)" == "false" && "$code" =~ ^[4] ]]; then
+        result="✅ L'interface répond (HTTP $code) : normal en mode HTTPS via reverse proxy."
+    else
+        result="❌ Pas de réponse sur le port $port (code : ${code:-aucun}).\nVérifiez que le service est démarré."
+    fi
+    ui_msg "Test d'accès" "$result
+
+Adresse locale : $(wg_web_url)
+Port WireGuard : $(wg_udp_port)/udp (à rediriger sur votre box vers $(primary_ip))"
+}
+
+##############################
+#   MISE À JOUR              #
+##############################
+
+_wg_pull_and_up() { compose pull && compose up -d; }
+
+wg_update_container() {
+    local title="Mise à jour du container" local_v remote_v
+    local_v="$(wg_local_version)"
+    remote_v="$(wg_remote_version)"
+    if [[ -z "$remote_v" ]]; then
+        ui_error "$title" "Impossible de récupérer la dernière version de wg-easy (réseau ?)."
         return 1
     fi
-    if [[ -n "$local_version" ]] && ! version_gt "$distant_version" "$local_version"; then
-        msg_success "Le container est déjà à jour ($local_version)."
+    if [[ -n "$local_v" ]] && ! version_gt "$remote_v" "$local_v"; then
+        ui_ok "$title" "Le container est déjà à jour ($local_v)."
         return 0
     fi
+    ui_yesno "$title" "Nouvelle version : $remote_v (actuelle : ${local_v:-inconnue}).\n\nUne sauvegarde du volume sera faite avant la mise à jour.\n\nMettre à jour maintenant ?" oui || return 0
 
-    echo -e "\e[35mNouvelle version de WG-Easy disponible : $distant_version (actuelle : ${local_version:-inconnue})\e[0m"
-    read -p $'Mettre à jour maintenant ? (o/N) : ' CONFIRM_UPDATE
-    [[ "${CONFIRM_UPDATE,,}" == "o" ]] || { msg_info "Mise à jour annulée."; return 0; }
+    if docker volume inspect "$(wg_volume)" >/dev/null 2>&1 && ! wg_backup auto; then
+        ui_yesno "$title" "La sauvegarde a échoué. Continuer quand même ?" || return 1
+    fi
 
-    # Sauvegarde avant toute modification
-    local backup_dir="${USER_HOME:-$HOME}/wg-easy-backup-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$backup_dir"
-    cp -r "$DOCKER_WG_DIR" "$backup_dir/" 2>/dev/null
-    msg_success "Sauvegarde du dossier docker-wireguard réalisée dans $backup_dir"
-
-    sed -i "s|image: ghcr.io/wg-easy/wg-easy:.*|image: ghcr.io/wg-easy/wg-easy:$distant_version|" "$DOCKER_COMPOSE_FILE"
-    echo -e "\e[34mTéléchargement de la nouvelle image et redémarrage...\e[0m"
-    if compose pull && compose down && compose up -d; then
-        echo "$distant_version" > "$WG_EASY_VERSION_FILE"
-        WG_EASY_UPDATE_AVAILABLE=0
-        msg_success "Service Wireguard relancé avec la version $distant_version !"
+    cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak"
+    sed -i "s|image: $WG_IMAGE_REPO:.*|image: $WG_IMAGE_REPO:$remote_v|" "$DOCKER_COMPOSE_FILE"
+    if ui_run "Mise à jour vers $remote_v" _wg_pull_and_up; then
+        log_msg INFO "wg-easy mis à jour : ${local_v:-?} -> $remote_v"
+        ui_ok "$title" "wg-easy $remote_v est en service."
     else
-        msg_error "Échec de la mise à jour. Restauration du docker-compose.yml..."
-        cp "$backup_dir/$(basename "$DOCKER_WG_DIR")/docker-compose.yml" "$DOCKER_COMPOSE_FILE"
-        compose up -d
+        mv -f "$DOCKER_COMPOSE_FILE.bak" "$DOCKER_COMPOSE_FILE"
+        compose up -d >/dev/null 2>&1
+        ui_error "$title" "Échec : le docker-compose.yml précédent a été restauré."
         return 1
+    fi
+}
+
+##############################
+#   PORTS                    #
+##############################
+
+wg_change_ports() {
+    local title="Ports" choice web udp new
+    web="$(wg_web_port)"; udp="$(wg_udp_port)"
+    choice="$(ui_menu "$title" "Port web : $web/tcp\nPort WireGuard : $udp/udp" \
+        1 "Changer le port de l'interface web" \
+        2 "Changer le port WireGuard")" || return 0
+
+    case "$choice" in
+        1)
+            new="$(_wg_ask_port "$title" "Nouveau port web (TCP) :" "$web" tcp "$web")" || return 0
+            [[ "$new" == "$web" ]] && return 0
+            cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak"
+            sed -i -e "s/^\([[:space:]]*-[[:space:]]*PORT=\)$web/\1$new/" \
+                   -e "s/\"$web:$web\/tcp\"/\"$new:$new\/tcp\"/" "$DOCKER_COMPOSE_FILE"
+            ;;
+        2)
+            new="$(_wg_ask_port "$title" "Nouveau port WireGuard (UDP) :" "$udp" udp "$udp")" || return 0
+            [[ "$new" == "$udp" ]] && return 0
+            cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak"
+            sed -i "s/\"$udp:$udp\/udp\"/\"$new:$new\/udp\"/" "$DOCKER_COMPOSE_FILE"
+            ui_msg "$title" "⚠️  Modifiez aussi le port dans l'interface web wg-easy\n(Administration → Interface → Port), puis la redirection sur votre box.\n\nLes configurations clients devront être réimportées."
+            ;;
+    esac
+    log_msg INFO "ports modifiés (web=$(wg_web_port) udp=$(wg_udp_port))"
+    if [[ -n "$(wg_status)" ]] && ui_yesno "$title" "Appliquer maintenant (recréation du container) ?" oui; then
+        ui_run "Application des ports" compose up -d
+    fi
+}
+
+##############################
+#   SAUVEGARDE / RESTAURATION
+##############################
+
+# wg_volume_backup VOLUME IMAGE FICHIER : archive le contenu du volume.
+# Le flux passe par stdout : le fichier appartient à l'utilisateur, pas à root.
+wg_volume_backup() {
+    local volume="$1" image="$2" file="$3"
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null || return 1
+    docker run --rm --entrypoint tar -v "$volume:/data:ro" "$image" czf - -C /data . > "$file" \
+        && [[ -s "$file" ]] || { rm -f "$file"; return 1; }
+}
+
+# wg_volume_restore VOLUME IMAGE FICHIER : remplace le contenu du volume
+wg_volume_restore() {
+    local volume="$1" image="$2" file="$3"
+    docker run --rm -i --entrypoint sh -v "$volume:/data" "$image" \
+        -c 'find /data -mindepth 1 -delete && tar xzf - -C /data' < "$file"
+}
+
+wg_list_backups() {
+    ls -1t "$WG_BACKUP_DIR"/wg-backup-*.tar.gz 2>/dev/null
+}
+
+# wg_backup [auto] : en mode auto, pas de message de succès
+wg_backup() {
+    local mode="${1:-}" image volume file
+    image="$(wg_image)"; volume="$(wg_volume)"
+    if ! docker volume inspect "$volume" >/dev/null 2>&1; then
+        [[ "$mode" == "auto" ]] || ui_error "Sauvegarde" "Volume $volume introuvable : rien à sauvegarder."
+        return 1
+    fi
+    mkdir -p "$WG_BACKUP_DIR" && chmod 700 "$WG_BACKUP_DIR"
+    file="$WG_BACKUP_DIR/wg-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+    if ! wg_volume_backup "$volume" "$image" "$file"; then
+        [[ "$mode" == "auto" ]] || ui_error "Sauvegarde" "Échec de la sauvegarde du volume $volume."
+        return 1
+    fi
+    chmod 600 "$file"
+    cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
+
+    # Rotation : on garde les WG_BACKUP_KEEP plus récentes
+    local old
+    wg_list_backups | tail -n +$(( WG_BACKUP_KEEP + 1 )) | while read -r old; do
+        rm -f "$old" "${old%.tar.gz}.compose.yml"
+    done
+    log_msg INFO "sauvegarde : $file"
+    [[ "$mode" == "auto" ]] || ui_ok "Sauvegarde" "Sauvegarde créée :\n$file ($(du -h "$file" | cut -f1))\n\nElle contient les clients, clés et réglages wg-easy.\nLes $WG_BACKUP_KEEP plus récentes sont conservées."
+}
+
+_wg_do_restore() {
+    compose stop 2>/dev/null
+    compose up --no-start || return 1   # recrée le volume s'il a été supprimé
+    wg_volume_restore "$1" "$2" "$3" || return 1
+    compose up -d
+}
+
+wg_restore() {
+    local title="Restauration" backups=() items=() f i choice file image volume
+    mapfile -t backups < <(wg_list_backups)
+    if (( ${#backups[@]} == 0 )); then
+        ui_msg "$title" "Aucune sauvegarde dans $WG_BACKUP_DIR."
+        return 0
+    fi
+    for i in "${!backups[@]}"; do
+        f="$(basename "${backups[i]}" .tar.gz)"; f="${f#wg-backup-}"
+        items+=("$((i + 1))" "${f:6:2}/${f:4:2}/${f:0:4} ${f:9:2}:${f:11:2}:${f:13:2}  ($(du -h "${backups[i]}" | cut -f1))")
+    done
+    choice="$(ui_menu "$title" "Choisissez la sauvegarde à restaurer :" "${items[@]}")" || return 0
+    file="${backups[choice - 1]}"
+
+    ui_yesno "$title" "⚠️  Les clients et réglages actuels seront REMPLACÉS par ceux de la sauvegarde :\n$(basename "$file")\n\nUne sauvegarde de l'état actuel est faite avant.\n\nContinuer ?" || return 0
+
+    wg_backup auto
+    image="$(wg_image)"; volume="$(wg_volume)"
+    if ui_run "Restauration" _wg_do_restore "$volume" "$image" "$file"; then
+        log_msg INFO "restauration : $file"
+        ui_ok "$title" "Sauvegarde restaurée et service relancé."
+    else
+        ui_error "$title" "La restauration a échoué. Une sauvegarde de l'état précédent se trouve dans $WG_BACKUP_DIR."
     fi
 }

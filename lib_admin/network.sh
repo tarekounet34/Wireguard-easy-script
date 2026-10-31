@@ -1,338 +1,164 @@
 #!/bin/bash
-# Fonctions réseau avancées pour Wireguard-easy-script
+# Réseau (ifupdown / /etc/network/interfaces) et nom de la machine
 
+INTERFACES_FILE="/etc/network/interfaces"
+
+# Interface physique principale (celle de la route par défaut, hors interfaces virtuelles)
 get_physical_interface() {
-    # Exclure les interfaces virtuelles communes
-    local excluded_patterns="lo|docker|br-|veth|wg|tun|tap|virbr"
-    local default_interface=$(ip route | grep default | awk '{print $5}' | head -1)
-    if [[ -n "$default_interface" ]] && ! echo "$default_interface" | grep -qE "$excluded_patterns"; then
-        echo "$default_interface"
-        return 0
+    local virtual='^(lo|docker|br-|veth|wg|tun|tap|virbr)' iface
+    iface="$(ip route show default 2>/dev/null | awk '{print $5; exit}')"
+    if [[ -n "$iface" && ! "$iface" =~ $virtual ]]; then
+        echo "$iface"; return
     fi
-    local interface=$(ip link show | grep -E '^[0-9]+:' | awk -F': ' '{print $2}' | grep -vE "$excluded_patterns" | head -1)
-    echo "$interface"
+    ip -o link show | awk -F': ' '{print $2}' | sed 's/@.*//' | grep -vE "$virtual" | head -n1
 }
 
 is_dhcp_enabled() {
-    local interface="$1"
-    if [[ -f /etc/network/interfaces ]]; then
-        if grep -A5 "iface $interface" /etc/network/interfaces | grep -q "dhcp"; then
-            return 0
-        fi
-    fi
-    if command -v nmcli >/dev/null 2>&1; then
-        if nmcli device show "$interface" 2>/dev/null | grep -q "IP4.DHCP4.OPTION"; then
-            return 0
-        fi
-    fi
-    return 1
+    local iface="$1"
+    grep -qE "^[[:space:]]*iface[[:space:]]+$iface[[:space:]]+inet[[:space:]]+dhcp" "$INTERFACES_FILE" 2>/dev/null && return 0
+    has_cmd nmcli && nmcli -g IP4.DHCP4.OPTION device show "$iface" 2>/dev/null | grep -q . && return 0
+    ip -4 addr show "$iface" 2>/dev/null | grep -q "dynamic"
 }
 
-configure_ip_address() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           🌐 CONFIGURATION ADRESSE IP            \e[0m"
-    local physical_interface=$(get_physical_interface)
-    if [[ -z "$physical_interface" ]]; then
-        echo -e "\n\e[1;31m❌ Aucune interface réseau physique détectée.\e[0m"
-        return 1
-    fi
-    echo -e "\n\e[48;5;24m\e[97m  📝 INTERFACE SÉLECTIONNÉE  \e[0m"
-    echo -e "\n    \e[90m🔌 Interface :\e[0m \e[1;36m$physical_interface\e[0m"
-    local current_ip=$(ip addr show "$physical_interface" | grep -oP 'inet \K[^/]+' | head -1)
-    echo -e "    \e[90m🌐 IP actuelle :\e[0m \e[1;36m${current_ip:-Non configurée}\e[0m"
-    echo -e "\n\e[1;33mNOTE :\e[0m Cette configuration définira une IP statique."
-    echo -e "Si vous souhaitez utiliser DHCP, utilisez l'option 'Changer le mode réseau'."
-    echo -e "\n\e[1;33mNouvelle adresse IP :\e[0m"
-    echo -e "Tapez 'annuler' pour revenir au menu."
-    echo -ne "\e[1;36m→ \e[0m"
-    read -r NEW_IP
-    if [[ "$NEW_IP" == "annuler" || "$NEW_IP" == "a" ]]; then
-        echo -e "\e[1;33mAnnulation. Retour au menu...\e[0m"
-        return 0
-    fi
-    if ! validate_input "ip" "$NEW_IP"; then
-        echo -e "\e[1;31m✗ Adresse IP invalide\e[0m"
-        return 1
-    fi
-    echo -e "\n\e[1;33mMasque de sous-réseau (ex: 24 pour /24) :\e[0m"
-    echo -ne "\e[1;36m→ \e[0m"
-    read -r NETMASK
-    if ! [[ "$NETMASK" =~ ^[0-9]+$ ]] || [[ "$NETMASK" -lt 1 ]] || [[ "$NETMASK" -gt 32 ]]; then
-        echo -e "\e[1;31m✗ Masque invalide (doit être entre 1 et 32)\e[0m"
-        return 1
-    fi
-    echo -e "\n\e[1;33mPasserelle par défaut :\e[0m"
-    echo -ne "\e[1;36m→ \e[0m"
-    read -r GATEWAY
-    if ! validate_input "ip" "$GATEWAY"; then
-        echo -e "\e[1;31m✗ Adresse de passerelle invalide\e[0m"
-        return 1
-    fi
-    echo -e "\n\e[1;33mServeur DNS primaire (optionnel, Entrée pour ignorer) :\e[0m"
-    echo -ne "\e[1;36m→ \e[0m"
-    read -r DNS1
-    if [[ -n "$DNS1" ]] && ! validate_input "ip" "$DNS1"; then
-        echo -e "\e[1;31m✗ Adresse DNS invalide\e[0m"
-        return 1
-    fi
-    echo -e "\n\e[1;33m📋 RÉCAPITULATIF DE LA CONFIGURATION :\e[0m"
-    echo -e "\e[90m┌─────────────────────────────────────────────────┐\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36mInterface :\e[0m $physical_interface"
-    echo -e "\e[90m│\e[0m \e[1;36mAdresse IP :\e[0m $NEW_IP ($(cidr_to_netmask "$NETMASK"))"
-    echo -e "\e[90m│\e[0m \e[1;36mPasserelle :\e[0m $GATEWAY"
-    echo -e "\e[90m│\e[0m \e[1;36mDNS :\e[0m ${DNS1:-Système par défaut}"
-    echo -e "\e[90m└─────────────────────────────────────────────────┘\e[0m"
-    echo -ne "\n\e[1;31mATTENTION :\e[0m Cette modification peut couper la connexion réseau.\n"
-    echo -ne "\e[1;33mConfirmer la configuration ? [o/N] : \e[0m"
-    read -r CONFIRM
-    if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-        apply_static_ip_config "$physical_interface" "$NEW_IP" "$NETMASK" "$GATEWAY" "$DNS1"
-    else
-        echo -e "\e[1;33mConfiguration annulée.\e[0m"
-    fi
+network_info_text() {
+    local iface ip cidr gw mode="statique"
+    iface="$(get_physical_interface)"
+    [[ -n "$iface" ]] || { echo "Aucune interface physique détectée."; return; }
+    read -r ip cidr < <(ip -4 -o addr show "$iface" | awk '{split($4, a, "/"); print a[1], a[2]; exit}')
+    gw="$(ip route show default dev "$iface" 2>/dev/null | awk '{print $3; exit}')"
+    is_dhcp_enabled "$iface" && mode="DHCP"
+    printf 'Interface %s (%s) • %s\nIP %s/%s • passerelle %s\nDNS %s' \
+        "$iface" "$(cat "/sys/class/net/$iface/operstate" 2>/dev/null)" "$mode" \
+        "${ip:-—}" "${cidr:-—}" "${gw:-—}" \
+        "$(awk '/^nameserver/ {printf "%s ", $2}' /etc/resolv.conf 2>/dev/null)"
 }
 
-apply_static_ip_config() {
-    local interface="$1"
-    local ip="$2"
-    local netmask="$3"
-    local gateway="$4"
-    local dns="$5"
-    echo -e "\n\e[1;33m🔄 Application de la configuration...\e[0m"
-    local backup_dir="/etc/network-backup-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$backup_dir"
-    if [[ -f /etc/network/interfaces ]]; then
-        cp /etc/network/interfaces "$backup_dir/"
-        configure_interfaces "$interface" "$ip" "$netmask" "$gateway" "$dns"
-    else
-        echo -e "\e[1;31m✗ Système de configuration réseau non reconnu (Debian uniquement)\e[0m"
-        return 1
-    fi
-    echo -e "\e[1;32m✓ Configuration appliquée\e[0m"
-    echo -e "\e[1;33mSauvegarde créée dans : $backup_dir\e[0m"
-    echo -ne "\n\e[1;33mRedémarrer les services réseau maintenant ? [o/N] : \e[0m"
-    read -r RESTART
-    if [[ "$RESTART" =~ ^[oOyY]$ ]]; then
-        restart_network_services
-    fi
-}
-
-configure_interfaces() {
-    local interface="$1"
-    local ip="$2"
-    local netmask="$3"
-    local gateway="$4"
-    local dns="$5"
-    sed -i "/^auto $interface/,/^$/d" /etc/network/interfaces
-    sed -i "/^iface $interface/,/^$/d" /etc/network/interfaces
-    cat >> /etc/network/interfaces << EOF
-
-auto $interface
-iface $interface inet static
-    address $ip
-    netmask $(cidr_to_netmask "$netmask")
-    gateway $gateway
-EOF
-    if [[ -n "$dns" ]]; then
-        echo "    dns-nameservers $dns 8.8.8.8" >> /etc/network/interfaces
-    fi
-}
-
-cidr_to_netmask() {
-    local cidr="$1"
-    local mask=""
-    local full_octets=$((cidr / 8))
-    local partial_octet=$((cidr % 8))
-    for ((i=0; i<4; i++)); do
-        if [[ $i -lt $full_octets ]]; then
-            mask="${mask}255"
-        elif [[ $i -eq $full_octets ]]; then
-            mask="${mask}$((256 - 2**(8-partial_octet)))"
-        else
-            mask="${mask}0"
-        fi
-        if [[ $i -lt 3 ]]; then
-            mask="${mask}."
-        fi
+network_menu() {
+    local choice
+    while true; do
+        choice="$(ui_menu "Réseau" "$(network_info_text)" \
+            static   "📌 Configurer une IP fixe" \
+            dhcp     "🔁 Passer en DHCP" \
+            restart  "🔄 Redémarrer le réseau" \
+            hostname "🏷️  Changer le nom de la machine")" || return 0
+        case "$choice" in
+            static)   network_configure_static ;;
+            dhcp)     network_configure_dhcp ;;
+            restart)  network_restart ;;
+            hostname) change_hostname ;;
+        esac
     done
-    echo "$mask"
 }
 
-configure_network_mode() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           ⚙️  CONFIGURATION MODE RÉSEAU           \e[0m"
-    local physical_interface=$(get_physical_interface)
-    if [[ -z "$physical_interface" ]]; then
-        echo -e "\n\e[1;31m❌ Aucune interface réseau physique détectée.\e[0m"
+_network_check_backend() {
+    if [[ ! -f "$INTERFACES_FILE" ]] || { has_cmd nmcli && systemctl is-active --quiet NetworkManager; }; then
+        ui_error "Réseau" "Ce réglage ne gère que ifupdown ($INTERFACES_FILE).\nCe système utilise un autre gestionnaire (NetworkManager, netplan...) : configurez-le directement."
         return 1
     fi
-    echo -e "\n\e[48;5;24m\e[97m  📝 INTERFACE SÉLECTIONNÉE  \e[0m"
-    echo -e "\n    \e[90m🔌 Interface :\e[0m \e[1;36m$physical_interface\e[0m"
-    local current_mode="Statique"
-    if is_dhcp_enabled "$physical_interface"; then
-        current_mode="DHCP"
-    fi
-    echo -e "    \e[90m⚙️  Mode actuel :\e[0m \e[1;36m$current_mode\e[0m"
-    echo -e "\n\e[48;5;24m\e[97m  🔧 SÉLECTION DU MODE  \e[0m"
-    echo -e "\e[90m┌─────┬─────────────────────────────────────────────────┐\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36m 1\e[0m  \e[90m│\e[0m \e[97mDHCP (automatique)\e[0m                      \e[90m│\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36m 2\e[0m  \e[90m│\e[0m \e[97mStatique (IP fixe)\e[0m                      \e[90m│\e[0m"
-    echo -e "\e[90m└─────┴─────────────────────────────────────────────────┘\e[0m"
-    echo -ne "\n\e[1;33mChoisissez le mode [1-2] : \e[0m"
-    read -r MODE_CHOICE
-    case $MODE_CHOICE in
-        1)
-            echo -e "\n\e[1;33m🔄 Configuration en mode DHCP...\e[0m"
-            configure_dhcp_mode "$physical_interface"
-            ;;
-        2)
-            echo -e "\n\e[1;33m📝 Mode statique sélectionné.\e[0m"
-            echo -e "Redirection vers la configuration d'adresse IP..."            configure_ip_address
-            ;;
-        *)
-            echo -e "\e[1;31m✗ Choix invalide\e[0m"
-            ;;
-    esac
 }
 
-configure_dhcp_mode() {
-    local interface="$1"
-    echo -e "\n\e[1;31mATTENTION :\e[0m Cette modification peut couper la connexion réseau."
-    echo -ne "\e[1;33mConfirmer le passage en mode DHCP ? [o/N] : \e[0m"
-    read -r CONFIRM
-    if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-        local backup_dir="/etc/network-backup-$(date +%Y%m%d-%H%M%S)"
-        mkdir -p "$backup_dir"
-        if [[ -f /etc/network/interfaces ]]; then
-            cp /etc/network/interfaces "$backup_dir/"
-            configure_interfaces_dhcp "$interface"
-        else
-            echo -e "\e[1;31m✗ Système de configuration réseau non reconnu (Debian uniquement)\e[0m"
-            return 1
-        fi
-        echo -e "\e[1;32m✓ Configuration DHCP appliquée\e[0m"
-        echo -e "\e[1;33mSauvegarde créée dans : $backup_dir\e[0m"
-        echo -ne "\n\e[1;33mRedémarrer les services réseau maintenant ? [o/N] : \e[0m"
-        read -r RESTART
-        if [[ "$RESTART" =~ ^[oOyY]$ ]]; then
-            restart_network_services
-        fi
-    else
-        echo -e "\e[1;33mConfiguration annulée.\e[0m"
-    fi
+# Remplace le bloc « iface IF inet ... » par les lignes fournies sur stdin.
+# Les autres blocs (dont inet6) et commentaires sont conservés.
+_network_write_stanza() {
+    local iface="$1" stanza tmp backup
+    stanza="$(cat)"
+    backup="$INTERFACES_FILE.backup-$(date +%Y%m%d-%H%M%S)"
+    cp "$INTERFACES_FILE" "$backup" || return 1
+    tmp="$(mktemp)"
+    awk -v ifc="$iface" '
+        /^[[:space:]]*iface[[:space:]]/ { skip = ($2 == ifc && $3 == "inet"); if (skip) next }
+        /^[^[:space:]#]/ && !/^[[:space:]]*iface[[:space:]]/ { skip = 0 }
+        skip && /^[[:space:]]+[^[:space:]]/ { next }
+        { print }
+    ' "$INTERFACES_FILE" > "$tmp"
+    grep -qE "^(auto|allow-hotplug)[[:space:]].*\b$iface\b" "$tmp" || echo "auto $iface" >> "$tmp"
+    printf '\n%s\n' "$stanza" >> "$tmp"
+    cat -s "$tmp" > "$INTERFACES_FILE"; rm -f "$tmp"   # cat -s : pas de lignes vides en série
+    log_msg INFO "interfaces modifié ($iface), sauvegarde $backup"
+    NETWORK_BACKUP="$backup"
 }
 
-configure_interfaces_dhcp() {
-    local interface="$1"
-    sed -i "/^auto $interface/,/^$/d" /etc/network/interfaces
-    sed -i "/^iface $interface/,/^$/d" /etc/network/interfaces
-    cat >> /etc/network/interfaces << EOF
+network_configure_static() {
+    local title="IP fixe" iface ip cidr gw dns cur_ip cur_cidr cur_gw
+    _network_check_backend || return 1
+    iface="$(get_physical_interface)"
+    read -r cur_ip cur_cidr < <(ip -4 -o addr show "$iface" | awk '{split($4, a, "/"); print a[1], a[2]; exit}')
+    cur_gw="$(ip route show default dev "$iface" 2>/dev/null | awk '{print $3; exit}')"
 
-auto $interface
-iface $interface inet dhcp
+    while true; do ip="$(ui_input "$title" "Interface $iface\n\nAdresse IP :" "${ip:-$cur_ip}")" || return 0
+        validate_ip "$ip" && break; ui_error "$title" "Adresse invalide : $ip"; done
+    while true; do cidr="$(ui_input "$title" "Masque en notation CIDR (24 = 255.255.255.0) :" "${cidr:-${cur_cidr:-24}}")" || return 0
+        validate_cidr "$cidr" && break; ui_error "$title" "Masque invalide : $cidr"; done
+    while true; do gw="$(ui_input "$title" "Passerelle (votre box) :" "${gw:-$cur_gw}")" || return 0
+        validate_ip "$gw" && break; ui_error "$title" "Passerelle invalide : $gw"; done
+    while true; do dns="$(ui_input "$title" "Serveurs DNS (séparés par des espaces) :" "${dns:-$gw 1.1.1.1}")" || return 0
+        local d ok=1; for d in $dns; do validate_ip "$d" || ok=0; done
+        (( ok )) && [[ -n "$dns" ]] && break; ui_error "$title" "DNS invalide : $dns"; done
+
+    ui_yesno "$title" "Interface : $iface\nIP : $ip/$cidr ($(cidr_to_netmask "$cidr"))\nPasserelle : $gw\nDNS : $dns\n\n⚠️  Si vous êtes connecté par l'ancienne IP, la connexion sera coupée après le redémarrage du réseau.\n\nAppliquer ?" || return 0
+
+    _network_write_stanza "$iface" <<EOF || { ui_error "$title" "Échec de l'écriture de $INTERFACES_FILE"; return 1; }
+iface $iface inet static
+    address $ip/$cidr
+    gateway $gw
+    dns-nameservers $dns
 EOF
+    # dns-nameservers n'est appliqué que si le paquet resolvconf est présent
+    if ! has_cmd resolvconf && [[ ! -L /etc/resolv.conf ]]; then
+        cp /etc/resolv.conf "/etc/resolv.conf.backup-$(date +%Y%m%d-%H%M%S)" 2>/dev/null
+        printf 'nameserver %s
+' $dns > /etc/resolv.conf
+    fi
+    _network_after_change "$ip"
 }
 
-restart_network_services() {
-    echo -e "\n\e[1;33m🔄 Redémarrage des services réseau...\e[0m"
-    if systemctl is-active systemd-networkd >/dev/null 2>&1; then
-        systemctl restart systemd-networkd
-        echo -e "\e[1;32m✓ systemd-networkd redémarré\e[0m"
+network_configure_dhcp() {
+    local iface
+    _network_check_backend || return 1
+    iface="$(get_physical_interface)"
+    ui_yesno "DHCP" "Passer l'interface $iface en DHCP ?\n\nL'adresse IP changera probablement : il faudra la retrouver sur votre box." || return 0
+    printf 'iface %s inet dhcp\n' "$iface" | _network_write_stanza "$iface" || { ui_error "DHCP" "Échec de l'écriture."; return 1; }
+    _network_after_change ""
+}
+
+_network_after_change() {
+    local new_ip="$1" msg="Configuration enregistrée (sauvegarde : $NETWORK_BACKUP)."
+    if ui_yesno "Réseau" "$msg\n\nRedémarrer le réseau maintenant ?${new_ip:+\nReconnectez-vous ensuite sur $new_ip.}" oui; then
+        network_restart
+    else
+        ui_msg "Réseau" "$msg\nElle s'appliquera au prochain redémarrage du réseau ou de la machine."
     fi
-    if systemctl is-active networking >/dev/null 2>&1; then
-        systemctl restart networking
-        echo -e "\e[1;32m✓ networking redémarré\e[0m"
+}
+
+network_restart() {
+    if in_ssh_session; then
+        ui_yesno "Réseau" "Vous êtes connecté en SSH : la session peut être coupée.\nContinuer ?" || return 0
     fi
-    if systemctl is-active NetworkManager >/dev/null 2>&1; then
-        systemctl restart NetworkManager
-        echo -e "\e[1;32m✓ NetworkManager redémarré\e[0m"
-    fi
-    echo -e "\e[1;32m✅ Services réseau redémarrés avec succès\e[0m"
+    log_msg INFO "redémarrage du réseau"
+    # Le redémarrage est exécuté par systemd : il va au bout même si la session SSH tombe
+    ui_run "Redémarrage du réseau" systemctl restart networking
 }
 
 change_hostname() {
-    local current_hostname
-    current_hostname=$(hostname)
-    echo -e "\e[48;5;236m\e[97m           🏷️  CHANGER LE NOM DE LA MACHINE         \e[0m"
-    echo -e "\n\e[1;36mNom actuel : $current_hostname\e[0m"
+    local current new
+    current="$(hostname)"
     while true; do
-        echo -ne "\n\e[1;33mNouveau nom de machine (ou 0 pour retour) : \e[0m\e[1;36m→ \e[0m"
-        read -r new_hostname
-        if [[ "$new_hostname" == "0" ]]; then
-            echo -e "\e[1;33mRetour au menu précédent.\e[0m"
-            break
-        fi
-        if [[ -z "$new_hostname" ]]; then
-            echo -e "\e[1;31m✗ Le nom ne peut pas être vide\e[0m"
-            continue
-        fi
-        if [[ ${#new_hostname} -gt 63 ]]; then
-            echo -e "\e[1;31m✗ Le nom est trop long (maximum 63 caractères)\e[0m"
-            continue
-        fi
-        if ! [[ "$new_hostname" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$ ]]; then
-            echo -e "\e[1;31m✗ Format invalide\e[0m"
-            echo -e "\e[90m  Utilisez uniquement : lettres, chiffres, tirets\e[0m"
-            echo -e "\e[90m  Commence et finit par une lettre ou un chiffre\e[0m"
-            continue
-        fi
-        if [[ "$new_hostname" == "$current_hostname" ]]; then
-            echo -e "\e[1;33m⚠️  Le nom est identique au nom actuel\e[0m"
-            continue
-        fi
-        echo -ne "\n\e[1;33mConfirmer le changement ? [o/N] : \e[0m"
-        read -r CONFIRM
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            hostnamectl set-hostname "$new_hostname"
-            echo -e "\e[1;32mNom d'hôte changé en : $new_hostname\e[0m"
-            break
-        else
-            echo -e "\e[1;33mChangement annulé.\e[0m"
-            break
-        fi
+        new="$(ui_input "Nom de la machine" "Nom actuel : $current\n\nNouveau nom (lettres, chiffres, tirets ; 63 caractères max) :" "${new:-$current}")" || return 0
+        [[ "$new" == "$current" ]] && return 0
+        validate_hostname "$new" && break
+        ui_error "Nom de la machine" "Nom invalide : $new"
     done
-}
-
-display_current_network_info() {
-    local physical_interface=$(get_physical_interface)
-    if [[ -n "$physical_interface" ]]; then
-        local ip_address=$(ip addr show "$physical_interface" | grep -oP 'inet \K[^/]+' | head -1)
-        local netmask_cidr=$(ip addr show "$physical_interface" | grep -oP 'inet [^/]+/\K[0-9]+' | head -1)
-        local netmask_decimal=""
-        if [[ -n "$netmask_cidr" ]]; then
-            netmask_decimal=$(cidr_to_netmask "$netmask_cidr" 2>/dev/null)
-            if [[ -z "$netmask_decimal" || "$netmask_decimal" == "0.0.0.0" ]]; then
-                netmask_decimal="Non défini"
-            fi
-        else
-            netmask_decimal="Non défini"
-        fi
-        local gateway=$(ip route | grep default | grep "$physical_interface" | awk '{print $3}' | head -1)
-        local mac_address=$(ip link show "$physical_interface" | grep -oP 'link/ether \K[^ ]+')
-        local link_status=$(ip link show "$physical_interface" | grep -oP 'state \K[A-Z]+')
-        echo -e "\n    \e[90m🔌 Interface :\e[0m \e[1;36m$physical_interface\e[0m \e[90m($link_status)\e[0m"
-        echo -e "    \e[90m🌐 Adresse IP :\e[0m \e[1;36m${ip_address:-Non configurée}\e[0m"
-        echo -e "    \e[90m📊 Masque :\e[0m \e[1;36m${netmask_decimal:-Non défini}\e[0m"
-        echo -e "    \e[90m🚪 Passerelle :\e[0m \e[1;36m${gateway:-Non définie}\e[0m"
-        echo -e "    \e[90m🏷️  MAC :\e[0m \e[1;36m$mac_address\e[0m"
-        local network_mode="Statique"
-        if is_dhcp_enabled "$physical_interface"; then
-            network_mode="DHCP"
-        fi
-        echo -e "    \e[90m⚙️  Mode :\e[0m \e[1;36m$network_mode\e[0m"
+    ui_yesno "Nom de la machine" "Renommer « $current » en « $new » ?" oui || return 0
+    if ! hostnamectl set-hostname "$new"; then
+        ui_error "Nom de la machine" "Échec de hostnamectl."
+        return 1
+    fi
+    # Sans cette ligne, sudo affiche « unable to resolve host »
+    if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+        sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$new/" /etc/hosts
     else
-        echo -e "\n    \e[1;31m❌ Aucune interface réseau physique détectée\e[0m"
+        printf '127.0.1.1\t%s\n' "$new" >> /etc/hosts
     fi
-    local ssh_status="Inactif"
-    local ssh_port="22"
-    local ssh_color="\e[1;31m"
-    if systemctl is-active ssh >/dev/null 2>&1 || systemctl is-active sshd >/dev/null 2>&1; then
-        ssh_status="Actif"
-        ssh_color="\e[1;32m"
-    fi
-    if [[ -f /etc/ssh/sshd_config ]]; then
-        ssh_port=$(grep -oP '^Port \K[0-9]+' /etc/ssh/sshd_config 2>/dev/null || echo "22")
-    fi
-    echo -e "    \e[90m🔐 SSH :\e[0m $ssh_color$ssh_status\e[0m \e[90m(Port: $ssh_port)\e[0m"
+    log_msg INFO "hostname : $current -> $new"
+    ui_ok "Nom de la machine" "La machine s'appelle maintenant $new."
 }
-

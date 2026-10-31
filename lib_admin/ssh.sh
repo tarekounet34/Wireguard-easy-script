@@ -1,396 +1,253 @@
 #!/bin/bash
-# Fonctions de gestion SSH
+# Serveur SSH : service, port, options de sécurité et clés autorisées
 
-network_ssh_config_menu() {
-    while true; do
-        clear
-        echo -e "\e[48;5;236m\e[97m           🌐 CONFIGURATION RÉSEAU & SSH          \e[0m"
-        
-        # Affichage des informations réseau actuelles
-        echo -e "\n\e[48;5;237m\e[97m            📊 ÉTAT ACTUEL DU RÉSEAU             \e[0m"
-        display_current_network_info
-        
-        echo -e "\n\e[48;5;24m\e[97m  🔧 OPTIONS DE CONFIGURATION  \e[0m"
-        echo -e "\e[90m    ┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 1\e[0m \e[97mConfigurer l'adresse IP\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 2\e[0m \e[97mChanger le mode réseau (DHCP/Statique)\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 3\e[0m \e[97mConfigurer le serveur SSH\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 4\e[0m \e[97mModifier le port SSH\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 5\e[0m \e[97mActiver/Désactiver SSH\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 6\e[0m \e[97mFermer cette session SSH\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 7\e[0m \e[97mRedémarrer les services réseau\e[0m"
-        echo -e "\e[90m    └─────────────────────────────────────────────────┘\e[0m"
-        
-        echo -e "\n\e[90m    ┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;31m 0\e[0m \e[97mRetour au menu principal\e[0m"
-        echo -e "\e[90m    └─────────────────────────────────────────────────┘\e[0m"
-        
-        echo -ne "\n\e[1;33mEntrez votre choix : \e[0m"
-        read -r NET_CHOICE
-        
-        case $NET_CHOICE in
-            1) configure_ip_address ;;
-            2) configure_network_mode ;;
-            3) configure_ssh_server ;;
-            4) configure_ssh_port ;;
-            5) toggle_ssh_service ;;
-            6) close_current_ssh_session ;;
-            7) restart_network_services ;;
-            0) break ;;
-            *)
-                echo -e "\e[1;31mChoix invalide.\e[0m"                ;;
-        esac
-        
-    # ...rien à afficher ici...
-    done
+SSHD_CONFIG="/etc/ssh/sshd_config"
+
+ssh_service_name() {
+    if systemctl cat ssh.service >/dev/null 2>&1; then echo ssh; else echo sshd; fi
 }
+ssh_is_active() { systemctl is-active --quiet "$(ssh_service_name)"; }
 
-configure_ssh_server() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           🔐 CONFIGURATION SERVEUR SSH           \e[0m"
-    
-    # Vérifier si SSH est installé
-    if ! command -v sshd >/dev/null 2>&1; then
-        echo -e "\n\e[1;31m❌ Le serveur SSH n'est pas installé.\e[0m"
-        echo -ne "\e[1;33mInstaller le serveur SSH ? [o/N] : \e[0m"
-        read -r INSTALL_SSH
-        
-        if [[ "$INSTALL_SSH" =~ ^[oOyY]$ ]]; then
-            echo -e "\e[1;33m📦 Installation du serveur SSH...\e[0m"
-            apt update && apt install -y openssh-server
-        else
-            return 0
-        fi
-    fi
-    
-    # Afficher l'état actuel
-    echo -e "\n\e[48;5;24m\e[97m  📊 ÉTAT ACTUEL SSH  \e[0m"
-    local ssh_status="Inactif"
-    local ssh_color="\e[1;31m"
-    
-    if systemctl is-active ssh >/dev/null 2>&1 || systemctl is-active sshd >/dev/null 2>&1; then
-        ssh_status="Actif"
-        ssh_color="\e[1;32m"
-    fi
-    
-    local ssh_port=$(get_sshd_option Port 22)
-    local root_login=$(get_sshd_option PermitRootLogin yes)
-    local password_auth=$(get_sshd_option PasswordAuthentication yes)
-    
-    echo -e "\n    \e[90m🔐 Statut :\e[0m $ssh_color$ssh_status\e[0m"
-    echo -e "    \e[90m🔗 Port :\e[0m \e[1;36m$ssh_port\e[0m"
-    echo -e "    \e[90m👤 Connexion root :\e[0m \e[1;36m$root_login\e[0m"
-    echo -e "    \e[90m🔑 Auth par mot de passe :\e[0m \e[1;36m$password_auth\e[0m"
-    
-    echo -e "\n\e[48;5;24m\e[97m  ⚙️  OPTIONS DE CONFIGURATION  \e[0m"
-    echo -e "\e[90m┌─────┬─────────────────────────────────────────────────┐\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36m 1\e[0m  \e[90m│\e[0m \e[97mActiver/Désactiver connexion root\e[0m           \e[90m│\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36m 2\e[0m  \e[90m│\e[0m \e[97mActiver/Désactiver auth par mot de passe\e[0m    \e[90m│\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36m 3\e[0m  \e[90m│\e[0m \e[97mConfigurer les clés SSH\e[0m                    \e[90m│\e[0m"
-    echo -e "\e[90m│\e[0m \e[1;36m 4\e[0m  \e[90m│\e[0m \e[97mRedémarrer le service SSH\e[0m                  \e[90m│\e[0m"
-    echo -e "\e[90m└─────┴─────────────────────────────────────────────────┘\e[0m"
-    
-    echo -ne "\n\e[1;33mChoisissez une option [1-4] ou 0 pour annuler : \e[0m"
-    read -r SSH_CHOICE
-    
-    case $SSH_CHOICE in
-        1) toggle_root_login ;;
-        2) toggle_password_auth ;;
-        3) configure_ssh_keys ;;
-        4) restart_ssh_service ;;
-        0) return 0 ;;
-        *) echo -e "\e[1;31m✗ Choix invalide\e[0m" ;;
-    esac
-}
-
-configure_ssh_port() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           🔗 CONFIGURATION PORT SSH              \e[0m"
-    
-    local current_port=$(get_sshd_option Port 22)
-    
-    echo -e "\n\e[48;5;24m\e[97m  📊 ÉTAT ACTUEL  \e[0m"
-    echo -e "\n    \e[90m🔗 Port SSH actuel :\e[0m \e[1;36m$current_port\e[0m"
-    
-    echo -e "\n\e[1;33mNouveau port SSH (1-65535) :\e[0m"
-    echo -ne "\e[1;36m→ \e[0m"
-    read -r NEW_PORT
-    
-    if ! validate_input "port" "$NEW_PORT"; then
-        echo -e "\e[1;31m✗ Port invalide\e[0m"
-        return 1
-    fi
-    
-    if [[ "$NEW_PORT" == "$current_port" ]]; then
-        echo -e "\e[1;33m⚠️  Le port est déjà configuré sur $NEW_PORT\e[0m"
-        return 0
-    fi
-    
-    echo -e "\n\e[1;31mATTENTION :\e[0m Changer le port SSH peut couper votre connexion actuelle."
-    echo -e "Assurez-vous de pouvoir accéder au serveur par un autre moyen."
-    echo -ne "\e[1;33mConfirmer le changement de port vers $NEW_PORT ? [o/N] : \e[0m"
-    read -r CONFIRM
-    
-    if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-        # Backup de la configuration
-        local backup="/etc/ssh/sshd_config.backup-$(date +%Y%m%d-%H%M%S)"
-        cp /etc/ssh/sshd_config "$backup"
-        
-        # Modifier le port
-        if grep -qE "^[[:space:]]*#?[[:space:]]*Port[[:space:]]" /etc/ssh/sshd_config; then
-            sed -i -E "0,/^[[:space:]]*#?[[:space:]]*Port[[:space:]].*/s//Port $NEW_PORT/" /etc/ssh/sshd_config
-        else
-            echo "Port $NEW_PORT" >> /etc/ssh/sshd_config
-        fi
-        
-        # Tester la configuration
-        if sshd -t; then
-            echo -e "\e[1;32m✓ Configuration SSH valide\e[0m"
-            
-            # Redémarrer SSH
-            if systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null; then
-                echo -e "\e[1;32m✓ Service SSH redémarré sur le port $NEW_PORT\e[0m"
-            else
-                echo -e "\e[1;31m✗ Erreur lors du redémarrage SSH\e[0m"
-            fi
-        else
-            echo -e "\e[1;31m✗ Configuration SSH invalide, restauration...\e[0m"
-            cp "$backup" /etc/ssh/sshd_config
-        fi
-    else
-        echo -e "\e[1;33mChangement annulé.\e[0m"
-    fi
-}
-
-close_current_ssh_session() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           🚪 FERMETURE SESSION SSH               \e[0m"
-    
-    # Vérifier si on est bien connecté via SSH
-    if [[ -z "${SSH_CLIENT:-}" && -z "${SSH_TTY:-}" && -z "${SSH_CONNECTION:-}" ]]; then
-        echo -e "\n\e[1;33m⚠️  Vous n'êtes pas connecté via SSH.\e[0m"
-        echo -e "\e[1;36mCette option n'est disponible que pour les sessions SSH.\e[0m"
-        return 0
-    fi
-    
-    # Afficher les informations de la session
-    echo -e "\n\e[48;5;24m\e[97m  📊 INFORMATIONS SESSION  \e[0m"
-    echo -e "\n    \e[90m🔗 Connexion SSH depuis :\e[0m \e[1;36m${SSH_CLIENT%% *}\e[0m"
-    echo -e "    \e[90m🖥️  Terminal :\e[0m \e[1;36m${SSH_TTY:-$TERM}\e[0m"
-    echo -e "    \e[90m👤 Utilisateur :\e[0m \e[1;36m$USER\e[0m"
-    echo -e "    \e[90m🔒 PID de session :\e[0m \e[1;36m$$\e[0m"
-    
-    # Lister les autres sessions SSH actives
-    local other_sessions=$(who | grep -v "^$USER.*$(tty | sed 's|/dev/||')" | wc -l)
-    if [[ $other_sessions -gt 0 ]]; then
-        echo -e "\n\e[1;32m✅ D'autres sessions SSH sont actives ($other_sessions sessions)\e[0m"
-        echo -e "\e[1;36m💡 Le service SSH restera actif pour les autres utilisateurs\e[0m"
-    else
-        echo -e "\n\e[1;33m⚠️  Vous êtes la seule session SSH active\e[0m"
-        echo -e "\e[1;36m💡 Le service SSH restera quand même actif\e[0m"
-    fi
-    
-    echo -e "\n\e[1;33m❓ Voulez-vous fermer cette session SSH ? [o/N] : \e[0m"
-    read -r CONFIRM_LOGOUT
-    
-    if [[ "$CONFIRM_LOGOUT" =~ ^[oOyY]$ ]]; then
-        echo -e "\n\e[1;36m👋 Fermeture de la session en cours...\e[0m"
-        echo -e "\e[1;32m✅ Le service SSH reste actif pour les reconnexions\e[0m"
-        sleep 2
-        # Fermer seulement cette session SSH
-        kill -HUP $$
-    else
-        echo -e "\n\e[1;32m✅ Session conservée\e[0m"
-    fi
-}
-
-toggle_ssh_service() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           🔐 GESTION SERVICE SSH                 \e[0m"
-    
-    local ssh_status="Inactif"
-    local ssh_color="\e[1;31m"
-    local ssh_service="ssh"
-    
-    # Détecter le nom du service SSH
-    if systemctl is-active sshd >/dev/null 2>&1; then
-        ssh_service="sshd"
-        ssh_status="Actif"
-        ssh_color="\e[1;32m"
-    elif systemctl is-active ssh >/dev/null 2>&1; then
-        ssh_service="ssh"
-        ssh_status="Actif"
-        ssh_color="\e[1;32m"
-    fi
-    
-    echo -e "\n\e[48;5;24m\e[97m  📊 ÉTAT ACTUEL  \e[0m"
-    echo -e "\n    \e[90m🔐 Service SSH :\e[0m $ssh_color$ssh_status\e[0m"
-    echo -e "    \e[90m⚙️  Service :\e[0m \e[1;36m$ssh_service\e[0m"
-    
-    if [[ "$ssh_status" == "Actif" ]]; then
-        # Vérifier si on est connecté via SSH
-        if [[ -n "${SSH_CLIENT:-}" || -n "${SSH_TTY:-}" || -n "${SSH_CONNECTION:-}" ]]; then
-            echo -e "\n\e[1;31m🚨 DANGER - SESSION SSH DÉTECTÉE 🚨\e[0m"
-            echo -e "\e[1;33m⚠️  Vous êtes connecté via SSH depuis : ${SSH_CLIENT%% *}\e[0m"
-            echo -e "\e[1;31m❌ Désactiver SSH vous déconnectera IMMÉDIATEMENT !\e[0m"
-            echo -e "\n\e[1;36m💡 Solutions alternatives :\e[0m"
-            echo -e "   1. Configurer une connexion console/VNC d'abord"
-            echo -e "   2. Modifier seulement la configuration SSH"
-            echo -e "   3. Programmer un redémarrage automatique de SSH"
-            echo -e "\n\e[1;33mÊtes-vous ABSOLUMENT SÛR de vouloir désactiver SSH ? (tapez 'CONFIRME' en majuscules) : \e[0m"
-            read -r CONFIRM_DANGEROUS
-            
-            if [[ "$CONFIRM_DANGEROUS" != "CONFIRME" ]]; then
-                echo -e "\e[1;32m✅ Opération annulée - SSH conservé actif\e[0m"
-                echo -e "\e[1;36m💡 Conseil : Configurez d'abord un accès alternatif (console, VNC, etc.)\e[0m"
-                echo -e "\e[1;33mAppuyez sur une touche pour continuer...\e[0m"
-                return 0
-            else
-                echo -e "\n\e[1;31m⚠️  DERNIÈRE CHANCE : Cette action va vous déconnecter MAINTENANT !\e[0m"
-                echo -e "\e[1;33mTapez 'DECONNEXION' pour confirmer la désactivation : \e[0m"
-                read -r FINAL_CONFIRM
-                
-                if [[ "$FINAL_CONFIRM" != "DECONNEXION" ]]; then
-                    echo -e "\e[1;32m✅ Opération annulée - SSH conservé actif\e[0m"
-                    echo -e "\e[1;33mAppuyez sur une touche pour continuer...\e[0m"
-                    return 0
-                fi
-            fi
-        else
-            echo -e "\n\e[1;31mATTENTION :\e[0m Désactiver SSH coupera toutes les connexions SSH actuelles."
-            echo -ne "\e[1;33mDésactiver le service SSH ? [o/N] : \e[0m"
-            read -r CONFIRM
-            
-            if [[ ! "$CONFIRM" =~ ^[oOyY]$ ]]; then
-                return 0
-            fi
-        fi
-        
-        echo -e "\n\e[1;31m⏳ Désactivation SSH dans 5 secondes...\e[0m"
-        echo -e "\e[1;33m   Appuyez sur Ctrl+C pour annuler !\e[0m"
-        sleep 5
-        
-        systemctl stop "$ssh_service"
-        systemctl disable "$ssh_service"
-        echo -e "\e[1;32m✓ Service SSH désactivé\e[0m"
-    else
-        echo -ne "\n\e[1;33mActiver le service SSH ? [o/N] : \e[0m"
-        read -r CONFIRM
-        
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            systemctl enable "$ssh_service"
-            systemctl start "$ssh_service"
-            echo -e "\e[1;32m✓ Service SSH activé\e[0m"
-        fi
-    fi
-}
-
-# Valeur effective d'une option sshd (sshd -T tient compte des valeurs par défaut et des Include)
+# Valeur effective d'une option (sshd -T tient compte des valeurs par défaut et des Include)
 get_sshd_option() {
     local key="${1,,}" value
     value="$(sshd -T 2>/dev/null | awk -v k="$key" '$1 == k {print $2; exit}')"
     echo "${value:-$2}"
 }
 
-# Définit une option dans sshd_config : remplace la première ligne, même commentée,
-# sinon l'ajoute. Valide avec sshd -t et restaure la sauvegarde en cas d'erreur.
+ssh_ports() { sshd -T 2>/dev/null | awk '$1 == "port" {print $2}'; }
+
+# Définit une option dans sshd_config (remplace la première ligne, même commentée,
+# sinon l'ajoute), valide avec sshd -t et restaure la sauvegarde en cas d'erreur.
 set_sshd_option() {
-    local key="$1" value="$2" config="/etc/ssh/sshd_config"
-    local backup="$config.backup-$(date +%Y%m%d-%H%M%S)"
-    cp "$config" "$backup" || return 1
-
-    if grep -qE "^[[:space:]]*#?[[:space:]]*$key[[:space:]]" "$config"; then
-        sed -i -E "0,/^[[:space:]]*#?[[:space:]]*$key[[:space:]].*/s//$key $value/" "$config"
+    local key="$1" value="$2" backup effective
+    backup="$SSHD_CONFIG.backup-$(date +%Y%m%d-%H%M%S)"
+    cp "$SSHD_CONFIG" "$backup" || return 1
+    if grep -qE "^[[:space:]]*#?[[:space:]]*$key[[:space:]]" "$SSHD_CONFIG"; then
+        sed -i -E "0,/^[[:space:]]*#?[[:space:]]*$key[[:space:]].*/s//$key $value/" "$SSHD_CONFIG"
     else
-        echo "$key $value" >> "$config"
+        echo "$key $value" >> "$SSHD_CONFIG"
     fi
-
-    if ! sshd -t; then
-        echo -e "\e[1;31m✗ Configuration SSH invalide, restauration de la sauvegarde\e[0m"
-        cp "$backup" "$config"
+    if ! sshd -t 2>/dev/null; then
+        cp "$backup" "$SSHD_CONFIG"
+        ui_error "SSH" "Configuration invalide après modification de $key : sauvegarde restaurée."
         return 1
     fi
-    # Un fichier de /etc/ssh/sshd_config.d/ peut prendre le dessus (la première valeur lue gagne)
-    local effective
+    log_msg INFO "sshd : $key $value"
     effective="$(get_sshd_option "$key" "$value")"
     if [[ "${effective,,}" != "${value,,}" ]]; then
-        echo -e "\e[1;33m⚠️  $key reste à « $effective » : vérifiez /etc/ssh/sshd_config.d/\e[0m"
+        ui_msg "SSH" "⚠️  $key reste à « $effective » : un fichier de /etc/ssh/sshd_config.d/ prend le dessus."
     fi
 }
 
-# Toggle root login
-toggle_root_login() {
-    local current_setting=$(get_sshd_option PermitRootLogin yes)
-    
-    echo -e "\n\e[1;33m📊 Configuration actuelle :\e[0m PermitRootLogin $current_setting"
-    
-    if [[ "$current_setting" != "no" ]]; then
-        echo -ne "\e[1;33mDésactiver la connexion root via SSH ? [o/N] : \e[0m"
-        read -r CONFIRM
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            set_sshd_option PermitRootLogin no || return
-            echo -e "\e[1;32m✓ Connexion root désactivée\e[0m"
-        fi
+ssh_reload() {
+    systemctl reload "$(ssh_service_name)" 2>/dev/null || systemctl restart "$(ssh_service_name)"
+}
+
+ssh_status_text() {
+    local state="inactif"
+    ssh_is_active && state="actif"
+    printf 'Service : %s • Port(s) : %s\nConnexion root : %s • Mot de passe : %s' \
+        "$state" "$(ssh_ports | paste -sd, -)" \
+        "$(get_sshd_option PermitRootLogin '?')" "$(get_sshd_option PasswordAuthentication '?')"
+}
+
+ssh_menu() {
+    local choice
+    if ! has_cmd sshd; then
+        ui_yesno "SSH" "Le serveur SSH n'est pas installé. L'installer ?" oui || return 0
+        ui_run "Installation d'OpenSSH" apt_install openssh-server || return 1
+    fi
+    while true; do
+        choice="$(ui_menu "SSH" "$(ssh_status_text)" \
+            keys     "🗝️  Clés SSH autorisées" \
+            port     "🔗 Changer le port" \
+            root     "👤 Connexion root (PermitRootLogin)" \
+            password "🔑 Authentification par mot de passe" \
+            service  "⏯️  Activer / désactiver le service" \
+            restart  "🔄 Redémarrer le service" \
+            close    "🚪 Fermer cette session")" || return 0
+        case "$choice" in
+            keys)     ssh_keys_account_menu ;;
+            port)     ssh_change_port ;;
+            root)     ssh_toggle_root ;;
+            password) ssh_toggle_password ;;
+            service)  ssh_toggle_service ;;
+            restart)  ui_run "Redémarrage SSH" systemctl restart "$(ssh_service_name)" ;;
+            close)
+                if in_ssh_session; then
+                    ui_yesno "Session" "Fermer cette session SSH ?" && close_login_session
+                else
+                    ui_msg "Session" "Vous n'êtes pas connecté en SSH."
+                fi ;;
+        esac
+    done
+}
+
+ssh_change_port() {
+    local current new
+    current="$(ssh_ports | head -n1)"
+    while true; do
+        new="$(ui_input "Port SSH" "Port actuel : $current\n\nNouveau port (1-65535) :" "${new:-$current}")" || return 0
+        validate_port "$new" && break
+        ui_error "Port SSH" "Port invalide : $new"
+    done
+    [[ "$new" == "$current" ]] && return 0
+    if port_in_use "$new" tcp; then
+        ui_error "Port SSH" "Le port $new est déjà utilisé."
+        return 1
+    fi
+    ui_yesno "Port SSH" "Passer SSH du port $current au port $new ?\n\nLa session actuelle reste ouverte. Testez une nouvelle connexion\n(ssh -p $new ...) AVANT de fermer celle-ci." || return 0
+
+    # Ouvrir le pare-feu avant de changer le port, sinon on se coupe l'accès
+    if has_cmd ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw allow "$new/tcp" comment "SSH" >/dev/null
+    fi
+    set_sshd_option Port "$new" || return 1
+    if ssh_reload; then
+        ui_ok "Port SSH" "SSH écoute maintenant sur le port $new."
     else
-        echo -ne "\e[1;33mActiver la connexion root via SSH ? [o/N] : \e[0m"
-        read -r CONFIRM
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            set_sshd_option PermitRootLogin yes || return
-            echo -e "\e[1;32m✓ Connexion root activée\e[0m"
-        fi
+        ui_error "Port SSH" "Échec du rechargement du service SSH."
     fi
-    
-    restart_ssh_service
 }
 
-# Toggle password authentication
-toggle_password_auth() {
-    local current_setting=$(get_sshd_option PasswordAuthentication yes)
-    
-    echo -e "\n\e[1;33m📊 Configuration actuelle :\e[0m PasswordAuthentication $current_setting"
-    
-    if [[ "$current_setting" == "yes" ]]; then
-        echo -e "\e[1;31mATTENTION :\e[0m Désactiver l'authentification par mot de passe nécessite des clés SSH configurées."
-        echo -ne "\e[1;33mDésactiver l'authentification par mot de passe ? [o/N] : \e[0m"
-        read -r CONFIRM
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            set_sshd_option PasswordAuthentication no || return
-            echo -e "\e[1;32m✓ Authentification par mot de passe désactivée\e[0m"
+ssh_toggle_root() {
+    local current choice
+    current="$(get_sshd_option PermitRootLogin yes)"
+    choice="$(ui_menu "Connexion root" "Valeur actuelle : $current" \
+        prohibit-password "Par clé uniquement (recommandé)" \
+        no                "Interdite" \
+        yes               "Autorisée (clé et mot de passe)")" || return 0
+    [[ "$choice" == "$current" ]] && return 0
+    if [[ "$choice" != "yes" && "${SUDO_USER:-root}" == "root" ]] && in_ssh_session \
+        && [[ ! -s /root/.ssh/authorized_keys ]]; then
+        ui_yesno "Connexion root" "⚠️  Vous êtes connecté en root sans clé SSH.\nCe réglage peut vous empêcher de vous reconnecter.\n\nContinuer ?" || return 0
+    fi
+    set_sshd_option PermitRootLogin "$choice" && ssh_reload && ui_ok "Connexion root" "PermitRootLogin $choice"
+}
+
+# Nombre total de clés autorisées (root + comptes humains)
+ssh_total_keys() {
+    local u total=0
+    while read -r u; do
+        total=$(( total + $(ssh_keys_list "$u" | wc -l) ))
+    done < <(list_login_accounts)
+    echo "$total"
+}
+
+ssh_toggle_password() {
+    local current
+    current="$(get_sshd_option PasswordAuthentication yes)"
+    if [[ "$current" == "yes" ]]; then
+        if (( $(ssh_total_keys) == 0 )); then
+            ui_error "Mot de passe SSH" "Aucune clé SSH n'est configurée sur ce serveur.\nAjoutez d'abord une clé (menu Clés SSH), sinon plus personne ne pourra se connecter."
+            return 1
         fi
+        ui_yesno "Mot de passe SSH" "Désactiver l'authentification par mot de passe ?\n\nSeules les clés SSH permettront de se connecter.\nVérifiez qu'une connexion par clé fonctionne avant." || return 0
+        set_sshd_option PasswordAuthentication no && ssh_reload && ui_ok "Mot de passe SSH" "Connexion par mot de passe désactivée."
     else
-        echo -ne "\e[1;33mActiver l'authentification par mot de passe ? [o/N] : \e[0m"
-        read -r CONFIRM
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            set_sshd_option PasswordAuthentication yes || return
-            echo -e "\e[1;32m✓ Authentification par mot de passe activée\e[0m"
+        ui_yesno "Mot de passe SSH" "Réactiver l'authentification par mot de passe ?" oui || return 0
+        set_sshd_option PasswordAuthentication yes && ssh_reload && ui_ok "Mot de passe SSH" "Connexion par mot de passe activée."
+    fi
+}
+
+ssh_toggle_service() {
+    local svc; svc="$(ssh_service_name)"
+    if ssh_is_active; then
+        if in_ssh_session; then
+            local confirm
+            confirm="$(ui_input "Désactiver SSH" "🚨 Vous êtes connecté en SSH : désactiver le service vous coupera l'accès.\nIl faudra un accès console pour le réactiver.\n\nTapez DESACTIVER pour confirmer :")" || return 0
+            [[ "$confirm" == "DESACTIVER" ]] || { ui_msg "Désactiver SSH" "Opération annulée."; return 0; }
+        else
+            ui_yesno "Désactiver SSH" "Arrêter et désactiver le service SSH ?" || return 0
         fi
-    fi
-    
-    restart_ssh_service
-}
-
-# Configure SSH keys
-configure_ssh_keys() {
-    echo -e "\n\e[1;33m🔑 Configuration des clés SSH\e[0m"
-    echo -e "Cette fonctionnalité permettra de gérer les clés SSH autorisées."
-    echo -e "\e[1;33mFonctionnalité en cours de développement...\e[0m"
-    
-    # TODO: Implémenter la gestion des clés SSH
-    # - Afficher les clés autorisées
-    # - Ajouter une nouvelle clé
-    # - Supprimer une clé
-    # - Générer une nouvelle paire de clés
-}
-
-# Restart SSH service
-restart_ssh_service() {
-    echo -e "\n\e[1;33m🔄 Redémarrage du service SSH...\e[0m"
-    
-    if systemctl restart ssh 2>/dev/null; then
-        echo -e "\e[1;32m✓ Service SSH redémarré (ssh)\e[0m"
-    elif systemctl restart sshd 2>/dev/null; then
-        echo -e "\e[1;32m✓ Service SSH redémarré (sshd)\e[0m"
+        log_msg WARN "désactivation du service SSH"
+        systemctl disable --now "$svc"
     else
-        echo -e "\e[1;31m✗ Erreur lors du redémarrage SSH\e[0m"
+        ui_yesno "Activer SSH" "Activer et démarrer le service SSH ?" oui || return 0
+        systemctl enable --now "$svc" && ui_ok "SSH" "Service SSH actif."
     fi
+}
+
+##############################
+#   CLÉS AUTORISÉES          #
+##############################
+
+ssh_auth_file() { echo "$(user_home "$1")/.ssh/authorized_keys"; }
+
+# Lignes de clés valides (hors commentaires et lignes vides)
+ssh_keys_list() {
+    local file; file="$(ssh_auth_file "$1")"
+    [[ -f "$file" ]] && grep -vE '^[[:space:]]*(#|$)' "$file"
+    return 0
+}
+
+ssh_key_label() {
+    local fp
+    fp="$(ssh-keygen -l -f /dev/stdin <<< "$1" 2>/dev/null)" || { echo "(clé illisible)"; return; }
+    # « 256 SHA256:xxxx commentaire (ED25519) » → « ED25519 commentaire SHA256:xxxx… »
+    awk '{t=$NF; gsub(/[()]/, "", t); c=""; for (i = 3; i < NF; i++) c = c $i " "; printf "%-8s %s%s…", t, c, substr($2, 1, 20)}' <<< "$fp"
+}
+
+ssh_keys_account_menu() {
+    local items=() u choice
+    while read -r u; do
+        items+=("$u" "$(ssh_keys_list "$u" | wc -l) clé(s)")
+    done < <(list_login_accounts)
+    choice="$(ui_menu "Clés SSH" "Choisissez le compte :" "${items[@]}")" || return 0
+    ssh_keys_menu "$choice"
+}
+
+ssh_keys_menu() {
+    local u="$1" keys items i choice
+    while true; do
+        mapfile -t keys < <(ssh_keys_list "$u")
+        items=()
+        for i in "${!keys[@]}"; do
+            items+=("$((i + 1))" "$(ssh_key_label "${keys[i]}")")
+        done
+        items+=("+" "➕ Ajouter une clé publique")
+        choice="$(ui_menu "Clés SSH : $u" "${#keys[@]} clé(s) dans $(ssh_auth_file "$u").\nChoisissez une clé pour la supprimer :" "${items[@]}")" || return 0
+        if [[ "$choice" == "+" ]]; then
+            ssh_key_add "$u"
+        else
+            ssh_key_remove "$u" "${keys[choice - 1]}"
+        fi
+    done
+}
+
+ssh_key_add() {
+    local u="$1" key file dir
+    key="$(ui_input "Ajouter une clé : $u" "Collez la clé publique (contenu de ~/.ssh/id_ed25519.pub côté client) :")" || return 0
+    key="$(echo "$key" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    if ! ssh-keygen -l -f /dev/stdin <<< "$key" >/dev/null 2>&1; then
+        ui_error "Ajouter une clé" "Ce texte n'est pas une clé publique SSH valide.\nElle doit commencer par ssh-ed25519, ssh-rsa, ecdsa-..."
+        return 1
+    fi
+    file="$(ssh_auth_file "$u")"; dir="$(dirname "$file")"
+    if grep -qF "$(awk '{print $2}' <<< "$key")" "$file" 2>/dev/null; then
+        ui_msg "Ajouter une clé" "Cette clé est déjà autorisée pour $u."
+        return 0
+    fi
+    mkdir -p "$dir" && chmod 700 "$dir"
+    echo "$key" >> "$file"
+    chmod 600 "$file"
+    chown -R "$u:" "$dir"
+    log_msg INFO "clé SSH ajoutée pour $u : $(ssh_key_label "$key")"
+    ui_ok "Ajouter une clé" "Clé ajoutée pour $u :\n$(ssh_key_label "$key")"
+}
+
+ssh_key_remove() {
+    local u="$1" key="$2" file tmp
+    file="$(ssh_auth_file "$u")"
+    ui_yesno "Supprimer une clé" "Supprimer cette clé de $u ?\n\n$(ssh_key_label "$key")" || return 0
+    if [[ "$u" == "${SUDO_USER:-root}" ]] && in_ssh_session && (( $(ssh_keys_list "$u" | wc -l) == 1 )) \
+        && [[ "$(get_sshd_option PasswordAuthentication yes)" == "no" ]]; then
+        ui_yesno "Supprimer une clé" "⚠️  C'est la dernière clé de votre compte et les mots de passe SSH sont désactivés.\nVous ne pourrez plus vous connecter. Continuer ?" || return 0
+    fi
+    tmp="$(mktemp)"
+    grep -vxF "$key" "$file" > "$tmp"
+    cat "$tmp" > "$file"   # conserve propriétaire et droits
+    rm -f "$tmp"
+    log_msg INFO "clé SSH supprimée pour $u"
 }

@@ -1,64 +1,29 @@
 #!/bin/bash
-# Fonctions de gestion des utilisateurs pour admin_menu.sh
+# Détection des comptes humains
 
-validate_input() {
-    local type="$1"
-    local value="$2"
-    case "$type" in
-        "username")
-            [[ "$value" =~ ^[a-z][a-z0-9_-]{1,31}$ ]]
-            ;;
-        "port")
-            [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -ge 1 ] && [ "$value" -le 65535 ]
-            ;;
-        "ip")
-            [[ "$value" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && \
-            awk -F. '{for(i=1;i<=4;i++) if($i>255) exit 1}' <<< "$value"
-            ;;
-        "yesno")
-            [[ "${value,,}" =~ ^[oynOYN]?$ ]]
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
+# Compte humain : UID >= 1000 (hors nobody) avec un shell de connexion réel
 is_human_user() {
-    local username="$1"
-    local user_info=$(getent passwd "$username" 2>/dev/null)
-    [[ -n "$user_info" ]] || return 1
-    local uid=$(echo "$user_info" | cut -d: -f3)
-    local shell=$(echo "$user_info" | cut -d: -f7)
-    [[ "$uid" -ge 1000 ]] || return 1
-    [[ "$shell" != "/usr/sbin/nologin" ]] || return 1
-    [[ "$shell" != "/bin/false" ]] || return 1
-    [[ "$shell" != "/sbin/nologin" ]] || return 1
-    [[ -n "$shell" ]] || return 1
-    [[ "$username" != "nobody" ]] || return 1
-    [[ "$username" != _* ]] || return 1
-    [[ "$username" != systemd* ]] || return 1
-    [[ "$username" != daemon* ]] || return 1
-    [[ "$username" != "mail" ]] || return 1
-    [[ "$username" != "ftp" ]] || return 1
-    [[ "$username" != "www-data" ]] || return 1
-    [[ "$username" != "backup" ]] || return 1
-    [[ "$username" != "list" ]] || return 1
-    [[ "$username" != "proxy" ]] || return 1
-    [[ "$username" != "uucp" ]] || return 1
-    [[ "$username" != "news" ]] || return 1
-    [[ "$username" != "gnats" ]] || return 1
-    [[ "$username" != "sshd" ]] || return 1
-    [[ "$username" != "messagebus" ]] || return 1
-    [[ "$username" != "uuidd" ]] || return 1
+    local uid shell
+    IFS=: read -r _ _ uid _ _ _ shell < <(getent passwd "$1") || return 1
+    [[ "$uid" =~ ^[0-9]+$ ]] && (( uid >= 1000 && uid != 65534 )) || return 1
+    [[ -n "$shell" && "$shell" != */nologin && "$shell" != */false ]]
+}
+
+# Liste les comptes humains, un par ligne
+list_human_users() {
+    local name uid shell
+    while IFS=: read -r name _ uid _ _ _ shell; do
+        [[ "$uid" =~ ^[0-9]+$ ]] && (( uid >= 1000 && uid != 65534 )) || continue
+        [[ -n "$shell" && "$shell" != */nologin && "$shell" != */false ]] || continue
+        echo "$name"
+    done < <(getent passwd)
     return 0
 }
 
-# Liste les utilisateurs humains (un par ligne), selon les règles de is_human_user
-list_human_users() {
-    local name
-    getent passwd | cut -d: -f1 | while read -r name; do
-        is_human_user "$name" && echo "$name"
-    done
-    return 0
+user_home() { getent passwd "$1" | cut -d: -f6; }
+
+# Comptes pouvant porter des clés SSH : root + comptes humains
+list_login_accounts() {
+    echo root
+    list_human_users
 }

@@ -1,260 +1,102 @@
 #!/bin/bash
-# Fonctions de planification et gestion alimentation pour admin_menu.sh
+# Redémarrage, arrêt et programmation (timers systemd)
 
-# Fonctions de gestion alimentation/planification
-power_scheduling_menu() {
-    while true; do
-        clear
-        echo -e "\e[48;5;236m\e[97m           ⏰ PLANIFICATION ALIMENTATION         \e[0m"
-        echo -e "\n\e[48;5;24m\e[97m  📅 OPTIONS DE PLANIFICATION  \e[0m"
-        echo -e "\e[90m    ┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 1\e[0m \e[97mProgrammer un redémarrage\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 2\e[0m \e[97mProgrammer un arrêt\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 3\e[0m \e[97mAnnuler une programmation\e[0m"
-        echo -e "\e[90m    └─────────────────────────────────────────────────┘\e[0m"
-        echo -e "\n\e[90m    ┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;31m 0\e[0m \e[97mRetour au menu principal\e[0m"
-        echo -e "\e[90m    └─────────────────────────────────────────────────┘\e[0m"
-        echo -ne "\n\e[1;33mEntrez votre choix : \e[0m"
-        read -r POWER_CHOICE
-        case $POWER_CHOICE in
-            1) schedule_reboot ;;
-            2) schedule_shutdown ;;
-            3) cancel_scheduled_task ;;
-            0) break ;;
-            *) echo -e "\e[1;31mChoix invalide.\e[0m" ;;
-        esac
+POWER_UNIT_PREFIX="wgeasy-power"
 
-    done
+power_timers() {
+    systemctl list-units --all --plain --no-legend "$POWER_UNIT_PREFIX-*.timer" 2>/dev/null | awk '{print $1}'
 }
 
-power_management_menu() {
+power_scheduled_text() {
+    local lines="" t action next
+    for t in $(power_timers); do
+        action="${t#"$POWER_UNIT_PREFIX"-}"; action="${action%%-*}"
+        next="$(systemctl show -p NextElapseUSecRealtime --value "$t" 2>/dev/null)"
+        lines+="  • $(power_label "$action") : ${next:-?}
+"
+    done
+    if [[ -f /run/systemd/shutdown/scheduled ]]; then
+        local usec mode
+        usec="$(sed -n 's/^USEC=//p' /run/systemd/shutdown/scheduled)"
+        mode="$(sed -n 's/^MODE=//p' /run/systemd/shutdown/scheduled)"
+        lines+="  • $mode (shutdown) : $(date -d "@$(( usec / 1000000 ))" '+%d/%m/%Y %H:%M')
+"
+    fi
+    echo "Programmations en cours :
+${lines:-  aucune}"
+}
+
+power_menu() {
+    local choice
     while true; do
-        clear
-        echo -e "\e[48;5;236m\e[97m           ⚙️ GESTION ALIMENTATION         \e[0m"
-        echo -e "\n\e[48;5;24m\e[97m  🔌 OPTIONS D'ALIMENTATION  \e[0m"
-        echo -e "\e[90m    ┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 1\e[0m \e[97mRedémarrer maintenant\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;36m 2\e[0m \e[97mArrêter maintenant\e[0m"
-        echo -e "\e[90m    └─────────────────────────────────────────────────┘\e[0m"
-        echo -e "\n\e[90m    ┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m    ├─ \e[0m\e[1;31m 0\e[0m \e[97mRetour au menu principal\e[0m"
-        echo -e "\e[90m    └─────────────────────────────────────────────────┘\e[0m"
-        echo -ne "\n\e[1;33mEntrez votre choix : \e[0m"
-        read -r POWER_MANAGEMENT_CHOICE
-        case $POWER_MANAGEMENT_CHOICE in
-            1) immediate_reboot ;;
-            2) immediate_shutdown ;;
-            0) break ;;
-            *) echo -e "\e[1;31mChoix invalide.\e[0m" ;;
+        choice="$(ui_menu "Alimentation" "$(echo -e "$(power_scheduled_text)")" \
+            reboot        "🔄 Redémarrer maintenant" \
+            shutdown      "⏻  Arrêter maintenant" \
+            sched_reboot  "⏰ Programmer un redémarrage" \
+            sched_halt    "⏰ Programmer un arrêt" \
+            cancel        "✖️  Annuler les programmations")" || return 0
+        case "$choice" in
+            reboot)       power_now reboot ;;
+            shutdown)     power_now poweroff ;;
+            sched_reboot) power_schedule reboot ;;
+            sched_halt)   power_schedule poweroff ;;
+            cancel)       power_cancel ;;
         esac
     done
 }
 
-immediate_reboot() {
+power_label() { [[ "$1" == "reboot" ]] && echo "redémarrage" || echo "arrêt"; }
+
+power_now() {
+    local action="$1"
+    ui_yesno "Alimentation" "Confirmer le $(power_label "$action") immédiat de la machine ?" || return 0
+    log_msg WARN "$(power_label "$action") immédiat"
     clear
-    echo -e "${COLORS[RED]}═══ REDÉMARRAGE IMMÉDIAT ═══${COLORS[NC]}"
-    echo -e "${COLORS[RED]}ATTENTION : Le système va redémarrer immédiatement !${COLORS[NC]}"
-    echo -ne "${COLORS[WHITE]}Confirmer le redémarrage ? [o/N] : ${COLORS[NC]}"
-    read -r CONFIRM
-    
-    if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-    echo -e "${COLORS[RED]}Redémarrage en cours...${COLORS[NC]}"
-        shutdown -r now
+    systemctl "$action"
+}
+
+# Accepte « 30 » (minutes), « 22:30 » (prochaine occurrence) ou « 25/12/2026 03:00 »
+power_parse_when() {
+    local when="$1" d m y hm
+    if [[ "$when" =~ ^[0-9]+$ ]]; then
+        date -d "+$when minutes" '+%F %T'
+    elif [[ "$when" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+        local t; t="$(date -d "today $when" +%s)"
+        (( t <= $(date +%s) )) && t="$(date -d "tomorrow $when" +%s)"
+        date -d "@$t" '+%F %T'
+    elif [[ "$when" =~ ^([0-9]{2})/([0-9]{2})/([0-9]{4})\ ([0-9]{2}:[0-9]{2})$ ]]; then
+        d="${BASH_REMATCH[1]}"; m="${BASH_REMATCH[2]}"; y="${BASH_REMATCH[3]}"; hm="${BASH_REMATCH[4]}"
+        date -d "$y-$m-$d $hm" '+%F %T' 2>/dev/null
     else
-    echo -e "${COLORS[YELLOW]}Redémarrage annulé.${COLORS[NC]}"
+        return 1
     fi
 }
 
-# Immediate shutdown
-immediate_shutdown() {
-    clear
-    echo -e "${COLORS[RED]}═══ ARRÊT IMMÉDIAT ═══${COLORS[NC]}"
-    echo -e "${COLORS[RED]}ATTENTION : Le système va s'arrêter immédiatement !${COLORS[NC]}"
-    echo -ne "${COLORS[WHITE]}Confirmer l'arrêt ? [o/N] : ${COLORS[NC]}"
-    read -r CONFIRM
-    
-    if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-    echo -e "${COLORS[RED]}Arrêt en cours...${COLORS[NC]}"
-        shutdown -h now
+power_schedule() {
+    local action="$1" label when at
+    label="$(power_label "$action")"
+    while true; do
+        when="$(ui_input "Programmer un $label" "Quand ?\n\n  30                → dans 30 minutes\n  22:30             → à 22h30 (aujourd'hui ou demain)\n  25/12/2026 03:00  → à une date précise")" || return 0
+        at="$(power_parse_when "$when")" && (( $(date -d "$at" +%s) > $(date +%s) )) && break
+        ui_error "Programmer un $label" "Format invalide ou date passée : « $when »"
+    done
+    ui_yesno "Programmer un $label" "Programmer le $label le $(date -d "$at" '+%d/%m/%Y à %H:%M') ?" oui || return 0
+    if systemd-run --quiet --unit="$POWER_UNIT_PREFIX-$action-$(date +%s)" \
+        --on-calendar="$at" --timer-property=AccuracySec=1s systemctl "$action"; then
+        log_msg INFO "$label programmé : $at"
+        ui_ok "Programmer un $label" "$label programmé le $(date -d "$at" '+%d/%m/%Y à %H:%M')."
     else
-    echo -e "${COLORS[YELLOW]}Arrêt annulé.${COLORS[NC]}"
+        ui_error "Programmer un $label" "Échec de la programmation (systemd-run)."
     fi
 }
 
-# Schedule reboot
-schedule_reboot() {
-        clear
-        echo -e "${YELLOW}═══ PROGRAMMER UN REDÉMARRAGE ═══${NC}"
-        echo -e "${WHITE}Choisissez le type de programmation :${NC}"
-    echo -e "  [1] Dans X minutes"
-    echo -e "  [2] À une heure précise (HH:MM)"
-    echo -e "  [3] À une date précise (JJ/MM/AAAA HH:MM)"
-    echo -e "  [0] Annuler"
-        echo -ne "${WHITE}Votre choix : ${NC}"
-        read -r REBOOT_TYPE
-        case $REBOOT_TYPE in
-            1)
-                echo -ne "${WHITE}Entrez le nombre de minutes (+X) ou 0 pour annuler : ${NC}"
-                read -r MINUTES
-                if [[ -z "$MINUTES" || "$MINUTES" == "0" ]]; then
-                    echo -e "${YELLOW}Programmation annulée.${NC}"
-                    return
-                fi
-                WHEN="+$MINUTES"
-                ;;
-            2)
-                echo -ne "${WHITE}Entrez l'heure (HH:MM) ou 0 pour annuler : ${NC}"
-                read -r HEURE
-                if [[ -z "$HEURE" || "$HEURE" == "0" ]]; then
-                    echo -e "${YELLOW}Programmation annulée.${NC}"
-                    return
-                fi
-                WHEN="$HEURE"
-                ;;
-            3)
-                echo -ne "${WHITE}Entrez la date et l'heure (JJ/MM/AAAA HH:MM) ou 0 pour annuler : ${NC}"
-                read -r DATEHEURE
-                if [[ -z "$DATEHEURE" || "$DATEHEURE" == "0" ]]; then
-                    echo -e "${YELLOW}Programmation annulée.${NC}"
-                    return
-                fi
-                DATE_CONV=$(echo "$DATEHEURE" | awk -F '[ /:]' '{printf "%04d-%02d-%02d %02d:%02d", $3, $2, $1, $4, $5}')
-                WHEN="$DATE_CONV"
-                ;;
-            0)
-                echo -e "${YELLOW}Programmation annulée.${NC}"
-                return
-                ;;
-            *)
-                echo -e "${RED}Choix invalide.${NC}"
-                return
-                ;;
-        esac
-        echo -ne "${WHITE}Message optionnel (laisser vide pour aucun, 0 pour annuler) : ${NC}"
-        read -r MESSAGE
-        if [[ "$MESSAGE" == "0" ]]; then
-            echo -e "${YELLOW}Programmation annulée.${NC}"
-            return
-        fi
-        echo -ne "${WHITE}Confirmer la programmation ? [o/N ou 0 pour annuler] : ${NC}"
-        read -r CONFIRM
-        if [[ "$CONFIRM" == "0" ]]; then
-            echo -e "${YELLOW}Programmation annulée.${NC}"
-            return
-        fi
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            if [[ "$REBOOT_TYPE" == "3" ]]; then
-                # Utilisation de at pour programmer à une date précise
-                if [[ -n "$MESSAGE" ]]; then
-                    echo "shutdown -r now '$MESSAGE'" | at "$WHEN"
-                else
-                    echo "shutdown -r now" | at "$WHEN"
-                fi
-                echo -e "${GREEN}✓ Redémarrage programmé le $DATEHEURE${NC}"
-            else
-                if [[ -n "$MESSAGE" ]]; then
-                    shutdown -r "$WHEN" "$MESSAGE"
-                else
-                    shutdown -r "$WHEN"
-                fi
-                echo -e "${GREEN}✓ Redémarrage programmé ($WHEN)${NC}"
-            fi
-        else
-            echo -e "${YELLOW}Programmation annulée.${NC}"
-        fi
-}
-
-# Schedule shutdown
-schedule_shutdown() {
-        clear
-        echo -e "${YELLOW}═══ PROGRAMMER UN ARRÊT ═══${NC}"
-        echo -e "${WHITE}Choisissez le type de programmation :${NC}"
-    echo -e "  [1] Dans X minutes"
-    echo -e "  [2] À une heure précise (HH:MM)"
-    echo -e "  [3] À une date précise (JJ/MM/AAAA HH:MM)"
-    echo -e "  [0] Annuler"
-        echo -ne "${WHITE}Votre choix : ${NC}"
-        read -r SHUT_TYPE
-        case $SHUT_TYPE in
-            1)
-                echo -ne "${WHITE}Entrez le nombre de minutes (+X) ou 0 pour annuler : ${NC}"
-                read -r MINUTES
-                if [[ -z "$MINUTES" || "$MINUTES" == "0" ]]; then
-                    echo -e "${YELLOW}Programmation annulée.${NC}"
-                    return
-                fi
-                WHEN="+$MINUTES"
-                ;;
-            2)
-                echo -ne "${WHITE}Entrez l'heure (HH:MM) ou 0 pour annuler : ${NC}"
-                read -r HEURE
-                if [[ -z "$HEURE" || "$HEURE" == "0" ]]; then
-                    echo -e "${YELLOW}Programmation annulée.${NC}"
-                    return
-                fi
-                WHEN="$HEURE"
-                ;;
-            3)
-                echo -ne "${WHITE}Entrez la date et l'heure (JJ/MM/AAAA HH:MM) ou 0 pour annuler : ${NC}"
-                read -r DATEHEURE
-                if [[ -z "$DATEHEURE" || "$DATEHEURE" == "0" ]]; then
-                    echo -e "${YELLOW}Programmation annulée.${NC}"
-                    return
-                fi
-                DATE_CONV=$(echo "$DATEHEURE" | awk -F '[ /:]' '{printf "%04d-%02d-%02d %02d:%02d", $3, $2, $1, $4, $5}')
-                WHEN="$DATE_CONV"
-                ;;
-            0)
-                echo -e "${YELLOW}Programmation annulée.${NC}"
-                return
-                ;;
-            *)
-                echo -e "${RED}Choix invalide.${NC}"
-                return
-                ;;
-        esac
-        echo -ne "${WHITE}Message optionnel (laisser vide pour aucun, 0 pour annuler) : ${NC}"
-        read -r MESSAGE
-        if [[ "$MESSAGE" == "0" ]]; then
-            echo -e "${YELLOW}Programmation annulée.${NC}"
-            return
-        fi
-        echo -ne "${WHITE}Confirmer la programmation ? [o/N ou 0 pour annuler] : ${NC}"
-        read -r CONFIRM
-        if [[ "$CONFIRM" == "0" ]]; then
-            echo -e "${YELLOW}Programmation annulée.${NC}"
-            return
-        fi
-        if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            if [[ "$SHUT_TYPE" == "3" ]]; then
-                if [[ -n "$MESSAGE" ]]; then
-                    echo "shutdown -h now '$MESSAGE'" | at "$WHEN"
-                else
-                    echo "shutdown -h now" | at "$WHEN"
-                fi
-                echo -e "${GREEN}✓ Arrêt programmé le $DATEHEURE${NC}"
-            else
-                if [[ -n "$MESSAGE" ]]; then
-                    shutdown -h "$WHEN" "$MESSAGE"
-                else
-                    shutdown -h "$WHEN"
-                fi
-                echo -e "${GREEN}✓ Arrêt programmé ($WHEN)${NC}"
-            fi
-        else
-            echo -e "${YELLOW}Programmation annulée.${NC}"
-        fi
-}
-
-# Cancel scheduled task
-cancel_scheduled_task() {
-    clear
-    echo -e "${YELLOW}═══ ANNULER UNE PROGRAMMATION ═══${NC}"
-    
-    if shutdown -c 2>/dev/null; then
-        echo -e "${GREEN}✓ Tâche programmée annulée${NC}"
-    else
-        echo -e "${RED}Aucune tâche programmée ou erreur lors de l'annulation${NC}"
-    fi
+power_cancel() {
+    local timers t
+    mapfile -t timers < <(power_timers)
+    shutdown -c 2>/dev/null
+    for t in "${timers[@]}"; do
+        systemctl stop "$t" 2>/dev/null
+    done
+    log_msg INFO "programmations annulées"
+    ui_ok "Alimentation" "Programmations annulées."
 }

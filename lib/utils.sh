@@ -1,109 +1,62 @@
 #!/bin/bash
-##############################
-#      GESTION DES ERREURS   #
-##############################
-
-# Fonction de log pour les erreurs (affichage console uniquement)
-log_error() {
-    local message="$1"
-    echo -e "\e[1;31m[ERREUR]\e[0m $message" >&2
-}
-
-##############################
-#         LOGO ASCII         #
-##############################
-
-show_logo_ascii() {
-    local ascii_art="
-============================================================
-        .__                                             .___
-__  _  _|__|______   ____   ____  __ _______ _______  __| _/
-\ \/ \/ /  \_  __ \_/ __ \ / ___\|  |  \__  \_  __  \/ __ |
- \     /|  ||  | \/\  ___// /_/  >  |  // __ \|  | \/ /_/ |
-  \/\_/ |__||__|    \___  >___  /|____/(____  /__|  \____ |
-                        \/_____/            \/           \/
-
-=================== Easy Script Manager ====================
-
-"
-    clear
-    local line_num=0
-    local colors=(31 91 91 31 91 31 91 31 91 31 91 31)
-    local color_index=0
-    local color_count=${#colors[@]}
-    while IFS= read -r line; do
-        if [[ $line_num -eq 0 || $line =~ ^=+$ ]]; then
-            printf "\033[90m%s\033[0m\n" "$line"
-        elif [[ $line =~ "Easy Script Manager" ]]; then
-            printf "\033[90m%s\033[0m\n" "$line"
-        else
-            printf "\033[%sm%s\033[0m\n" "${colors[color_index]}" "$line"
-            color_index=$(( (color_index + 1) % color_count ))
-        fi
-        line_num=$((line_num + 1))
-    done <<< "$ascii_art"
-}
-##############################
-#      AFFICHAGE COULEUR     #
-##############################
-
-msg_info()    { echo -e "\e[1;36m$1\e[0m"; }
-msg_success() { echo -e "\e[1;32m$1\e[0m"; }
-msg_warn()    { echo -e "\e[1;33m$1\e[0m"; }
-msg_error()   { echo -e "\e[1;31m$1\e[0m"; }
-
-##############################
-#      VALIDATION ENTRÉES    #
-##############################
+# Validation des saisies et petites fonctions utilitaires
 
 validate_port() {
-    local port="$1"
-    [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 ))
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
 }
-validate_yesno() {
-    local choice="${1,,}"
-    [[ "$choice" == "o" || "$choice" == "n" || -z "$choice" ]]
-}
+
 validate_ip() {
-    local ip="$1"
-    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && 
-    awk -F. '{for(i=1;i<=4;i++) if($i>255) exit 1}' <<< "$ip"
+    local ip="$1" octet
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    IFS=. read -r -a octets <<< "$ip"
+    for octet in "${octets[@]}"; do
+        (( 10#$octet <= 255 )) || return 1
+    done
 }
 
-#########################
-#    DOCKER_fonction    #
-#########################
-
-# Docker Compose v2 (plugin) ou v1 (docker-compose), sur le fichier du projet
-compose() {
-    if docker compose version &>/dev/null; then
-        docker compose -f "$DOCKER_COMPOSE_FILE" "$@"
-    elif command -v docker-compose &>/dev/null; then
-        docker-compose -f "$DOCKER_COMPOSE_FILE" "$@"
-    else
-        msg_error "Docker Compose non disponible"
-        return 1
-    fi
+validate_cidr() {
+    [[ "$1" =~ ^[0-9]{1,2}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 32 ))
 }
 
-start_wireguard () {
-    if ! compose up -d; then
-        msg_error "Échec du démarrage de Wireguard."
-        return 1
-    fi
-    msg_success "Wireguard démarré avec succès."
+validate_username() {
+    [[ "$1" =~ ^[a-z][a-z0-9_-]{1,31}$ ]] || return 1
+    [[ ! "$1" =~ ^(root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|sshd|messagebus|uuidd|docker|systemd.*)$ ]]
 }
-stop_wireguard () {
-    if ! compose down; then
-        msg_error "Échec de l'arrêt de Wireguard."
-        return 1
-    fi
-    msg_success "Wireguard arrêté avec succès."
+
+validate_hostname() {
+    [[ ${#1} -le 63 && "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$ ]]
 }
-restart_wireguard () {
-    if ! compose restart; then
-        msg_error "Échec du redémarrage de Wireguard."
-        return 1
-    fi
-    msg_success "Wireguard redémarré avec succès."
+
+cidr_to_netmask() {
+    local cidr="$1" mask="" i bits
+    for (( i = 0; i < 4; i++ )); do
+        bits=$(( cidr >= 8 ? 8 : (cidr > 0 ? cidr : 0) ))
+        mask+="$(( 256 - (1 << (8 - bits)) ))"
+        (( i < 3 )) && mask+="."
+        cidr=$(( cidr - bits ))
+    done
+    echo "$mask"
+}
+
+# Vrai si un port est déjà en écoute (tcp|udp)
+port_in_use() {
+    local port="$1" proto="${2:-tcp}" flag="-ltn"
+    [[ "$proto" == "udp" ]] && flag="-lun"
+    has_cmd ss || return 1
+    ss -H $flag 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}\$"
+}
+
+# Mot de passe aléatoire (sans caractères ambigus pour la saisie)
+generate_password() {
+    local length="${1:-16}" pass=""
+    while (( ${#pass} < length )); do
+        pass+="$(tr -dc 'A-HJ-NP-Za-km-z2-9!@#%+=_-' < /dev/urandom 2>/dev/null | head -c "$length")"
+    done
+    echo "${pass:0:length}"
+}
+
+# Durée en secondes → « 3 j 04 h 12 min »
+format_duration() {
+    local s="$1"
+    printf '%d j %02d h %02d min' $(( s / 86400 )) $(( s % 86400 / 3600 )) $(( s % 3600 / 60 ))
 }

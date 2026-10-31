@@ -196,27 +196,6 @@ function Add-ChangelogSmart {
     # Mise à jour du fichier version.txt
     $newVersion | Set-Content -LiteralPath (Join-Path $ScriptRoot "version.txt")
 
-    # Mise à jour de config_wg.sh
-    $configPath = Join-Path $ScriptRoot "config_wg.sh"
-    if (Test-Path $configPath) {
-        $configContent = Get-Content -LiteralPath $configPath
-        $updated = $false
-        
-        for ($i = 0; $i -lt $configContent.Length; $i++) {
-            # Mise à jour de la variable DEFAULT_VERSION
-            if ($configContent[$i] -match '^readonly DEFAULT_VERSION="[^"]*"') {
-                $configContent[$i] = 'readonly DEFAULT_VERSION="' + $newVersion + '"'
-                $updated = $true
-                break
-            }
-        }
-        
-        if ($updated) {
-            $configContent | Set-Content -LiteralPath $configPath
-            Write-Host "📝 Fichier config_wg.sh mis à jour" -ForegroundColor Green
-        }
-    }
-
     Convert-AllToLF
     Update-Sha256Sums
     Write-Host "🔐 Fichier SHA256SUMS régénéré" -ForegroundColor Green

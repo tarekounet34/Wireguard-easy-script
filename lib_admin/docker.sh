@@ -1,209 +1,16 @@
 #!/bin/bash
-# Fonctions de gestion Docker pour admin_menu.sh
+# Docker : installation, état, et réinitialisation de WireGuard
 
-reset_user_docker_wireguard() {
-    clear
-    echo -e "\e[48;5;236m\e[97m           🔄 RAZ DOCKER-WIREGUARD (GLOBAL)        \e[0m"
-    # Détecter s'il existe au moins une configuration docker-wireguard utilisateur
-    local FILTERED_USERS=()
-    local FILTERED_PATHS=()
-    for user in $(list_human_users); do
-        local home
-        home=$(getent passwd "$user" | cut -d: -f6)
-        local docker_wg_path="$home/docker-wireguard"
-        if [[ -d "$docker_wg_path" ]] && [[ $(find "$docker_wg_path" -type f 2>/dev/null | wc -l) -gt 0 ]]; then
-            FILTERED_USERS+=("$user")
-            FILTERED_PATHS+=("$docker_wg_path")
-        fi
-    done
+WG_RESET_VOLUME="docker-wireguard_etc_wireguard"
 
-    if [[ ${#FILTERED_USERS[@]} -eq 0 ]]; then
-        echo -e "\n\e[1;31m❌ Aucune configuration 'docker-wireguard' détectée pour les utilisateurs.\e[0m"
-        echo -e "\n\e[1;32mAppuyez sur une touche pour continuer...\e[0m"
-        read -n1 -s
-        return
-    fi
-
-    echo -e "\n\e[1;33mℹ️  Configurations docker-wireguard détectées pour ${#FILTERED_USERS[@]} utilisateur(s).\e[0m"
-    echo -e "\n\e[1;31m⚠️  ATTENTION :\e[0m"
-    echo -e "    \e[97m• Le volume Docker 'docker-wireguard_etc_wireguard' sera supprimé (si présent)\e[0m"
-    echo -e "    \e[97m• Les fichiers docker-compose présents dans chaque répertoire docker-wireguard seront arrêtés et supprimés\e[0m"
-    echo -e "    \e[97m• Cette action est irréversible et les configurations WireGuard stockées dans le volume seront perdues\e[0m"
-    echo -e "\n\e[1;33mTapez exactement 'RAZ WIREGUARD' pour confirmer :\e[0m"
-    echo -ne "\e[1;36m→ \e[0m"
-    read -r CONFIRMATION
-
-    if [[ "$CONFIRMATION" == "RAZ WIREGUARD" ]]; then
-        if ! command -v docker &>/dev/null; then
-            echo -e "\n\e[1;31m❌ Docker n'est pas disponible sur ce système. Impossible de gérer les conteneurs/volumes.\e[0m"
-            echo -e "\n\e[1;32mAppuyez sur une touche pour continuer...\e[0m"
-            read -n1 -s
-            return
-        fi
-
-        # 1) Pour chaque utilisateur détecté, tenter docker compose down et supprimer les fichiers compose
-        for docker_wg_path in "${FILTERED_PATHS[@]}"; do
-            if [[ -d "$docker_wg_path" ]]; then
-                echo -e "\n\e[1;33mTraitement du répertoire : $docker_wg_path\e[0m"
-                compose_file=""
-                for f in "$docker_wg_path/docker-compose.yml" "$docker_wg_path/docker-compose.yaml"; do
-                    if [[ -f "$f" ]]; then
-                        compose_file="$f"
-                        break
-                    fi
-                done
-
-                if [[ -n "$compose_file" ]]; then
-                    echo -e "\n\e[1;33mFichier compose détecté: $compose_file. Arrêt de la stack (docker compose down)...\e[0m"
-                    pushd "$docker_wg_path" >/dev/null 2>&1 || true
-                    if docker compose version >/dev/null 2>&1; then
-                        docker compose down || true
-                    else
-                        docker-compose down || true
-                    fi
-                    for cf in docker-compose.yml docker-compose.yaml; do
-                        if [[ -f "$cf" ]]; then
-                            rm -f "$cf" && echo -e "\e[1;32m✓ $docker_wg_path/$cf supprimé\e[0m" || echo -e "\e[1;31m⚠️  Échec suppression $docker_wg_path/$cf\e[0m"
-                        fi
-                    done
-                    popd >/dev/null 2>&1 || true
-                else
-                    echo -e "\n\e[1;33mAucun docker-compose dans $docker_wg_path\e[0m"
-                fi
-            fi
-        done
-
-        # 2) Détecter et forcer la suppression des conteneurs qui montent le volume
-        blockers=()
-        for cid in $(docker ps -aq); do
-            mounts=$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' "$cid" 2>/dev/null || echo "")
-            if echo "$mounts" | grep -qw 'docker-wireguard_etc_wireguard'; then
-                blockers+=("$cid")
-            fi
-        done
-
-        if [[ ${#blockers[@]} -gt 0 ]]; then
-            echo -e "\n\e[1;33mSuppression forcée des conteneurs qui utilisent le volume...\e[0m"
-            for cid in "${blockers[@]}"; do
-                name=$(docker inspect -f '{{.Name}}' "$cid" 2>/dev/null | sed 's/^\\///')
-                echo -e "  - Suppression $name ($cid)"
-                docker rm -f "$cid" >/dev/null 2>&1 && echo -e "    \e[1;32m✓ $name supprimé\e[0m" || echo -e "    \e[1;31m⚠️  Échec suppression $name ($cid)\e[0m"
-            done
-        else
-            echo -e "\n\e[1;33mAucun conteneur ne semble utiliser le volume (ou déjà arrêté).\e[0m"
-        fi
-
-        # 3) Supprimer le volume si présent
-        if docker volume ls --format '{{.Name}}' | grep -q '^docker-wireguard_etc_wireguard$'; then
-            echo -e "\n\e[1;33mSuppression du volume Docker 'docker-wireguard_etc_wireguard'...\e[0m"
-            if docker volume rm docker-wireguard_etc_wireguard; then
-                echo -e "\e[1;32m✓ Volume 'docker-wireguard_etc_wireguard' supprimé\e[0m"
-            else
-                echo -e "\e[1;31m⚠️  Échec lors de la suppression du volume après tentative automatique. Supprimez manuellement : docker volume rm docker-wireguard_etc_wireguard\e[0m"
-            fi
-        else
-            echo -e "\n\e[1;33mℹ️  Volume 'docker-wireguard_etc_wireguard' introuvable, rien à supprimer\e[0m"
-        fi
-
-        echo -e "\n\e[1;32m✓ RAZ Docker-WireGuard effectué (opérations automatiques exécutées)\e[0m"
-    else
-        echo -e "\n\e[1;33mOpération annulée\e[0m"
-    fi
-    echo -e "\n\e[1;32mAppuyez sur une touche pour continuer...\e[0m"
-    read -n1 -s
-}
-
-# Install Docker
-install_docker() {
-    echo -e "\n\e[48;5;24m\e[97m  📦 INSTALLATION DOCKER (DEBIAN)  \e[0m"
-    
-    echo -e "\n\e[1;33m📝 Étape 1/8 - Mise à jour des paquets...\e[0m"
-    apt-get update || { echo -e "\e[1;31m❌ Échec de la mise à jour\e[0m"; return 1; }
-    
-    echo -e "\n\e[1;33m📝 Étape 2/8 - Vérification des mises à jour système...\e[0m"
-    echo -e "\e[1;36m🔍 Recherche des mises à jour disponibles...\e[0m"
-    UPGRADABLE=$(apt list --upgradable 2>/dev/null | grep -c "upgradable" || echo "0")
-    if [[ "$UPGRADABLE" -gt 0 ]]; then
-        echo -e "\e[1;33m⚠️  $UPGRADABLE paquets peuvent être mis à jour\e[0m"
-        echo -ne "\e[1;33mEffectuer les mises à jour système maintenant ? [o/N] : \e[0m"
-        read -r UPDATE_SYSTEM
-        if [[ "$UPDATE_SYSTEM" =~ ^[oOyY]$ ]]; then
-            echo -e "\e[1;33m🔄 Mise à jour du système en cours...\e[0m"
-            apt-get upgrade -y || echo -e "\e[1;33m⚠️  Certaines mises à jour ont échoué, continuons...\e[0m"
-            echo -e "\e[1;32m✓ Mises à jour système terminées\e[0m"
-        else
-            echo -e "\e[1;33m⏭️  Mises à jour système ignorées\e[0m"
-        fi
-    else
-        echo -e "\e[1;32m✓ Système déjà à jour\e[0m"
-    fi
-    
-    echo -e "\n\e[1;33m📝 Étape 3/8 - Installation des outils essentiels...\e[0m"
-    echo -e "\e[1;36m🔧 Installation de vim et sudo...\e[0m"
-    apt-get install -y vim sudo || { echo -e "\e[1;31m❌ Échec installation outils essentiels\e[0m"; return 1; }
-    echo -e "\e[1;32m✓ vim et sudo installés\e[0m"
-    
-    echo -e "\n\e[1;33m📝 Étape 4/8 - Installation des prérequis Docker...\e[0m"
-    apt-get install -y ca-certificates curl || { echo -e "\e[1;31m❌ Échec installation prérequis\e[0m"; return 1; }
-    
-    echo -e "\n\e[1;33m📝 Étape 5/8 - Configuration des clés GPG...\e[0m"
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc || { echo -e "\e[1;31m❌ Échec téléchargement clé GPG\e[0m"; return 1; }
-    chmod a+r /etc/apt/keyrings/docker.asc
-    
-    echo -e "\n\e[1;33m📝 Étape 6/8 - Ajout du dépôt Docker...\e[0m"
-    echo \
-      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian \
-      $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-      tee /etc/apt/sources.list.d/docker.list > /dev/null || { echo -e "\e[1;31m❌ Échec ajout dépôt\e[0m"; return 1; }
-    
-    echo -e "\n\e[1;33m📝 Étape 7/8 - Mise à jour avec le nouveau dépôt...\e[0m"
-    apt-get update || { echo -e "\e[1;31m❌ Échec mise à jour dépôt\e[0m"; return 1; }
-    
-    echo -e "\n\e[1;33m📝 Étape 8/8 - Installation Docker...\e[0m"
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin || {
-        echo -e "\e[1;31m❌ Échec installation Docker\e[0m"
-        return 1
-    }
-    
-    echo -e "\n\e[1;33m🔧 Configuration du service Docker...\e[0m"
-    systemctl start docker
-    systemctl enable docker
-    
-    echo -e "\n\e[1;33m🧪 Test de l'installation...\e[0m"
-    if docker --version && docker compose version; then
-        echo -e "\n\e[1;32m✅ DOCKER INSTALLÉ AVEC SUCCÈS !\e[0m"
-        echo -e "\e[90m┌─────────────────────────────────────────────────┐\e[0m"
-        echo -e "\e[90m│\e[0m \e[1;36mDocker :\e[0m $(docker --version | cut -d' ' -f3 | tr -d ',')"
-        echo -e "\e[90m│\e[0m \e[1;36mDocker Compose :\e[0m $(docker compose version --short 2>/dev/null || echo "Plugin intégré")"
-        echo -e "\e[90m│\e[0m \e[1;36mStatut :\e[0m \e[1;32mActif et prêt\e[0m"
-        echo -e "\e[90m└─────────────────────────────────────────────────┘\e[0m"
-        
-        echo -e "\n\e[1;32mAppuyez sur une touche pour continuer...\e[0m"
-        read -n1 -s
-        return 0
-    else
-        echo -e "\e[1;31m❌ L'installation semble avoir échoué\e[0m"
-        return 1
-    fi
-}
-
-# Vérifier si Docker est installé et si le démon répond. Retourne:
-# 0 = docker présent et démon OK
-# 1 = docker absent
-# 2 = docker présent mais démon indisponible
-# Installation de Docker depuis le dépôt officiel (Debian)
-install_docker_debian() {
+_docker_install_debian() {
     local codename arch
     codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
     arch="$(dpkg --print-architecture)"
-    if [[ -z "$codename" ]]; then
-        echo -e "\e[1;31m❌ Version de Debian non détectée.\e[0m"
-        return 1
-    fi
-    echo -e "\e[1;36m📦 Installation de Docker ($codename/$arch)...\e[0m"
+    [[ -n "$codename" ]] || { echo "Version de Debian non détectée"; return 1; }
+    export DEBIAN_FRONTEND=noninteractive
     apt-get update \
-        && apt-get install -y ca-certificates curl \
+        && apt-get install -y ca-certificates curl sudo \
         && install -m 0755 -d /etc/apt/keyrings \
         && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
         && chmod a+r /etc/apt/keyrings/docker.asc \
@@ -211,36 +18,101 @@ install_docker_debian() {
             > /etc/apt/sources.list.d/docker.list \
         && apt-get update \
         && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
-        && systemctl enable --now docker
+        && systemctl enable --now docker \
+        && docker --version && docker compose version
 }
 
+install_docker() {
+    if ! has_cmd apt-get; then
+        ui_error "Docker" "Installation automatique disponible uniquement sur Debian."
+        return 1
+    fi
+    ui_run "Installation de Docker (dépôt officiel)" _docker_install_debian
+}
+
+# Au démarrage : propose d'installer Docker, ou de démarrer le service
 check_and_install_docker() {
-    # Vérifier la commande docker, proposer l'installation si absente
-    if ! command -v docker &>/dev/null; then
-        echo -e "\n\e[1;31m❌ Docker n'est pas installé sur ce système.\e[0m"
-        if [[ $EUID -ne 0 ]] || ! command -v apt-get &>/dev/null; then
-            echo -e "\e[1;33m➡️  Installez Docker manuellement (ou relancez en root sur Debian) puis relancez le script.\e[0m"
-            return 1
-        fi
-        local answer=""
-        read -r -p $'\e[1;33mInstaller Docker maintenant depuis le dépôt officiel ? (o/N) : \e[0m' answer || true
-        if [[ "${answer,,}" != "o" ]]; then
-            echo -e "\e[1;33m➡️  Installation annulée.\e[0m"
-            return 1
-        fi
-        if ! install_docker_debian; then
-            echo -e "\e[1;31m❌ Échec de l'installation de Docker.\e[0m"
-            return 1
-        fi
-        echo -e "\e[1;32m✅ Docker installé.\e[0m"
+    if ! has_cmd docker; then
+        ui_yesno "Docker" "Docker n'est pas installé : il est nécessaire pour WireGuard.\n\nL'installer maintenant depuis le dépôt officiel Docker ?" oui \
+            && install_docker
+        return
     fi
-
-    # Vérifier que le démon Docker répond
     if ! docker info >/dev/null 2>&1; then
-        echo -e "\n\e[1;31m❌ Docker est installé mais le démon ne répond pas (service arrêté).\e[0m"
-        echo -e "\e[1;33m➡️  Démarrez le service Docker (ex: 'systemctl start docker') puis relancez le script.\e[0m"
-        return 2
+        ui_yesno "Docker" "Docker est installé mais le service ne répond pas.\n\nLe démarrer ?" oui \
+            && ui_run "Démarrage de Docker" systemctl enable --now docker
+    fi
+}
+
+docker_status_text() {
+    if ! has_cmd docker; then echo "Docker : non installé"; return; fi
+    local wg
+    wg="$(docker inspect -f '{{.State.Status}} • {{.Config.Image}}' wg-easy 2>/dev/null)"
+    printf 'Docker %s • service %s\nwg-easy : %s' \
+        "$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?')" \
+        "$(systemctl is-active docker 2>/dev/null)" "${wg:-absent}"
+}
+
+docker_admin_menu() {
+    local choice
+    while true; do
+        choice="$(ui_menu "Docker et WireGuard" "$(docker_status_text)" \
+            install "📦 Installer / réparer Docker" \
+            reset   "♻️  Réinitialiser WireGuard (RAZ)" \
+            ps      "📋 Containers en cours")" || return 0
+        case "$choice" in
+            install) install_docker ;;
+            reset)   reset_user_docker_wireguard ;;
+            ps)      ui_text "Containers" "$(docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' 2>&1)" ;;
+        esac
+    done
+}
+
+# Supprime les stacks docker-wireguard de tous les comptes et le volume partagé
+_wg_reset() {
+    local dir cid
+    for dir in "$@"; do
+        echo "▶ $dir"
+        compose_file "$dir/docker-compose.yml" down 2>&1 | sed 's/^/   /'
+        rm -f "$dir/docker-compose.yml" "$dir/docker-compose.yml.bak"
+    done
+    for cid in $(docker ps -aq); do
+        if docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' "$cid" 2>/dev/null | grep -qw "$WG_RESET_VOLUME"; then
+            docker rm -f "$cid"
+        fi
+    done
+    if docker volume inspect "$WG_RESET_VOLUME" >/dev/null 2>&1; then
+        docker volume rm "$WG_RESET_VOLUME"
+    fi
+}
+
+reset_user_docker_wireguard() {
+    local title="Réinitialisation WireGuard" u home dirs=() confirm
+    while read -r u; do
+        home="$(user_home "$u")"
+        [[ -f "$home/docker-wireguard/docker-compose.yml" ]] && dirs+=("$home/docker-wireguard")
+    done < <(list_login_accounts)
+    if (( ${#dirs[@]} == 0 )) && ! docker volume inspect "$WG_RESET_VOLUME" >/dev/null 2>&1; then
+        ui_msg "$title" "Aucune configuration WireGuard trouvée."
+        return 0
     fi
 
-    return 0
+    if docker volume inspect "$WG_RESET_VOLUME" >/dev/null 2>&1 \
+        && ui_yesno "$title" "Sauvegarder les clients WireGuard avant la réinitialisation ?\n(archive dans /root)" oui; then
+        local file="/root/wg-easy-backup-$(date +%Y%m%d-%H%M%S).tar.gz" image
+        image="$(docker inspect -f '{{.Config.Image}}' wg-easy 2>/dev/null)"
+        if wg_volume_backup "$WG_RESET_VOLUME" "${image:-$WG_IMAGE_REPO:$WG_DEFAULT_VERSION}" "$file"; then
+            chmod 600 "$file"
+            ui_ok "$title" "Sauvegarde : $file\n\nPour la restaurer : copiez-la dans ~/docker-wireguard/backups/ de l'utilisateur, sous un nom wg-backup-AAAAMMJJ-HHMMSS.tar.gz, puis utilisez « Restaurer » dans son menu."
+        else
+            ui_yesno "$title" "La sauvegarde a échoué. Continuer quand même ?" || return 1
+        fi
+    fi
+
+    confirm="$(ui_input "$title" "⚠️  Seront supprimés définitivement :\n  • les containers wg-easy et le volume $WG_RESET_VOLUME (clients, clés)\n  • les docker-compose.yml de : ${dirs[*]:-aucun}\n\nTapez RAZ WIREGUARD pour confirmer :")" || return 0
+    if [[ "$confirm" != "RAZ WIREGUARD" ]]; then
+        ui_msg "$title" "Confirmation incorrecte : opération annulée."
+        return 0
+    fi
+    log_msg WARN "RAZ WireGuard : ${dirs[*]}"
+    ui_run "$title" _wg_reset "${dirs[@]}"
 }
