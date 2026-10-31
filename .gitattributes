@@ -3,3 +3,4 @@ SHA256SUMS text eol=lf
 version.txt text eol=lf
 WG_EASY_VERSION text eol=lf
 CHANGELOG.md text eol=lf
+server/** text eol=lf
