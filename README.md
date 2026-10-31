@@ -12,14 +12,23 @@ Le projet contient deux outils :
 
 ## Installation
 
+Le dépôt est privé : il faut un **jeton GitHub en lecture seule**.
+Créez-le dans GitHub → Settings → Developer settings → Fine-grained tokens :
+dépôt `Wireguard-easy-script` uniquement, permission **Contents : Read-only**.
+
 Sur une Debian (12 ou 13), en root :
 
 ```bash
 apt-get install -y curl
 mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
-curl -fsSLO https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
+read -rs -p "Jeton GitHub : " WG_GITHUB_TOKEN && export WG_GITHUB_TOKEN && echo
+curl -fsSLO -H "Authorization: token $WG_GITHUB_TOKEN"   https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
 bash admin_menu.sh
 ```
+
+Le jeton est enregistré dans `/etc/wireguard-easy-script/token` (lisible par root
+seulement), puis copié chez chaque utilisateur qui reçoit le gestionnaire
+WireGuard. Il se change dans **Système → Jeton GitHub**.
 
 Au premier lancement, le script télécharge le reste du projet depuis la dernière
 version publiée et vérifie chaque fichier avec `SHA256SUMS`. Il propose ensuite

@@ -19,11 +19,28 @@ APP_FILES=(config_wg.sh version.txt CHANGELOG.md WG_EASY_VERSION
            lib/core.sh lib/ui.sh lib/utils.sh lib/docker.sh lib/menu.sh)
 APP_MODULES=(lib/core.sh lib/ui.sh lib/utils.sh lib/docker.sh lib/menu.sh)
 
+# Jeton GitHub (dépôt privé) : variable WG_GITHUB_TOKEN, sinon fichier du compte,
+# sinon fichier système (root)
+TOKEN_FILES=("$HOME/.config/wireguard-easy-script/token" /etc/wireguard-easy-script/token)
+github_token() {
+    local f
+    if [[ -n "${WG_GITHUB_TOKEN:-}" ]]; then echo "$WG_GITHUB_TOKEN"; return; fi
+    for f in "${TOKEN_FILES[@]}"; do
+        [[ -r "$f" ]] && { tr -d '
+ ' < "$f"; return; }
+    done
+}
+
+# Télécharge une URL sur stdout. Code de retour = celui de curl (0 = succès).
 fetch_url() {
+    local token=""
+    [[ "$1" == https://raw.githubusercontent.com/* ]] && token="$(github_token)"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
+        # Le jeton passe par stdin (-K -) : il n'apparaît pas dans la liste des processus
+        { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"
+' "$token"; }             | curl -K - -fsSL --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO- --timeout=10 --tries=1 "$1" 2>/dev/null
+        wget -qO- --timeout=10 --tries=1 ${token:+--header="Authorization: token $token"} "$1" 2>/dev/null
     else
         return 1
     fi

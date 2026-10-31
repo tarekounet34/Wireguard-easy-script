@@ -104,14 +104,20 @@ fetch_error_reason() {
             || echo "Le nom $host n'est pas résolu (DNS).\nVérifiez /etc/resolv.conf."
         return
     fi
-    curl -fsS -o /dev/null --connect-timeout 5 --max-time 15 "$url" 2>/dev/null
+    fetch_url "$url" >/dev/null
     rc=$?
     case "$rc" in
         0)  echo "La connexion fonctionne à nouveau (coupure passagère) : réessayez." ;;
         6)  echo "Le nom $host n'est pas résolu (DNS).\nVérifiez les serveurs DNS dans /etc/resolv.conf." ;;
         7)  echo "Connexion à $host impossible : pas d'accès Internet\n(passerelle, box ou pare-feu)." ;;
         28) echo "Délai dépassé vers $host : réseau très lent ou flux bloqué." ;;
-        22) echo "Le fichier n'existe pas sur le serveur (erreur HTTP)." ;;
+        22) if [[ -z "$(github_token)" ]]; then
+                echo "Accès refusé par GitHub : le dépôt est privé et aucun jeton n'est configuré.
+Administrateur : Système → Jeton GitHub."
+            else
+                echo "Accès refusé par GitHub : le jeton est invalide, expiré,
+ou n'a pas accès au dépôt (droit Contents : lecture)."
+            fi ;;
         35|51|60|77)
             echo "Connexion sécurisée refusée (certificat).\nVérifiez la date de la machine : $(date '+%d/%m/%Y %H:%M')\nAdministrateur : apt install -y ca-certificates" ;;
         *)  echo "Erreur de téléchargement (curl, code $rc)." ;;
