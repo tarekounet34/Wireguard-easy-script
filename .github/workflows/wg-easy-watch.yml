@@ -1,0 +1,72 @@
+name: Surveillance wg-easy
+
+# Ouvre une issue quand une nouvelle version stable de wg-easy est publiée.
+# Rien n'est modifié automatiquement : WG_EASY_VERSION reste à mettre à jour
+# à la main, après test.
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'   # chaque lundi à 7h UTC
+  workflow_dispatch:       # lancement manuel depuis l'onglet Actions
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Comparer avec la dernière release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current="$(head -n1 WG_EASY_VERSION | tr -d '\r\n ')"
+          # releases/latest ignore les préversions et les brouillons
+          latest="$(gh api repos/wg-easy/wg-easy/releases/latest --jq .tag_name)"
+          latest="${latest#v}"
+          echo "Actuelle : $current • Dernière : $latest"
+          if [ -z "$latest" ] || [ "$latest" = "$current" ] \
+             || [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n1)" != "$latest" ]; then
+            echo "Rien à signaler."
+            exit 0
+          fi
+          major_cur="${current%%.*}"; major_new="${latest%%.*}"
+          kind="corrective/mineure"
+          [ "$major_cur" != "$major_new" ] && kind="MAJEURE (risque de changements incompatibles)"
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+            echo "kind=$kind"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Ouvrir une issue (une seule par version)
+        if: steps.check.outputs.latest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          KIND: ${{ steps.check.outputs.kind }}
+        run: |
+          title="wg-easy $LATEST disponible (actuelle : $CURRENT)"
+          if gh issue list --state all --search "in:title \"wg-easy $LATEST disponible\"" --json number --jq '.[0].number' | grep -q .; then
+            echo "Issue déjà ouverte pour $LATEST."
+            exit 0
+          fi
+          gh issue create --title "$title" --body "$(cat <<EOF
+          Une nouvelle version de wg-easy est publiée : **$LATEST** (version $KIND).
+
+          Notes de version : https://github.com/wg-easy/wg-easy/releases/tag/v$LATEST
+
+          ### Avant de la proposer aux utilisateurs
+          - [ ] Lire les notes de version (changements incompatibles, migration)
+          - [ ] Tester sur la VM : \`./deploy_vm.sh -r config root@IP\` puis « Mettre à jour le container »
+          - [ ] Vérifier l'interface web, une connexion client et une sauvegarde/restauration
+          - [ ] Mettre \`$LATEST\` dans \`WG_EASY_VERSION\` et pousser sur \`main\`
+
+          ⚠️ Dès que \`WG_EASY_VERSION\` change sur \`main\`, la mise à jour est proposée à tous les utilisateurs.
+          EOF
+          )"
