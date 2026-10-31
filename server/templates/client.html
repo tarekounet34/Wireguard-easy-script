@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}{{ client.name }}{% endblock %}
+{% block content %}
+{% set st = client_status(client) %}
+<p><a href="/admin">← Clients</a></p>
+<h1>{{ client.name }} <span class="badge {{ st }}">{{ st }}</span></h1>
+
+{% if new_token %}
+<div class="panel token">
+  <h2>🔑 Jeton du client (affiché une seule fois)</h2>
+  <p>Copiez-le maintenant : il n'est pas conservé en clair et ne pourra plus être affiché.</p>
+  <pre>{{ new_token }}</pre>
+  <p>Installation sur une machine du client (en root) :</p>
+  <pre>apt-get install -y curl
+mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
+export WG_DIST_URL={{ server }} WG_GITHUB_TOKEN={{ new_token }}
+curl -fsSLO -H "Authorization: token $WG_GITHUB_TOKEN" $WG_DIST_URL/raw/main/admin_menu.sh
+bash admin_menu.sh</pre>
+  <p class="muted">Sur une machine déjà installée : Système → Accès aux mises à jour, puis saisir le serveur et ce jeton.</p>
+</div>
+{% endif %}
+
+<div class="stats">
+  <div class="stat"><b>{{ client.machines_active }}</b><span>machines actives (7 j) sur {{ client.machines }}</span></div>
+  <div class="stat"><b>{{ client.accounts }}</b><span>comptes WireGuard</span></div>
+  <div class="stat"><b>{{ client.vpn_clients }}</b><span>clients VPN</span></div>
+  <div class="stat"><b style="font-size: 17px">{{ client.last_used_at|ago }}</b><span>dernière utilisation du jeton</span></div>
+</div>
+
+<div class="panel table-wrap">
+  <h2>Machines</h2>
+  {% if machines %}
+  <table>
+    <tr><th>Machine</th><th>État</th><th class="num">Comptes</th><th class="num">Clients VPN</th>
+        <th>Script</th><th>wg-easy</th><th>IP</th><th>Dernier rapport</th><th>Installée le</th><th></th></tr>
+    {% for m in machines %}
+    {% set active = m.last_seen >= now() - ACTIVE_SECONDS %}
+    <tr>
+      <td>{{ m.hostname or "?" }} <span class="muted"><code>{{ m.machine_id[:8] }}</code></span></td>
+      <td><span class="badge {{ 'actif' if active else 'inactive' }}">{{ 'active' if active else 'inactive' }}</span></td>
+      <td class="num">{{ m.accounts }}</td>
+      <td class="num">{{ m.vpn_clients }}</td>
+      <td>{{ m.script_version or "—" }}</td>
+      <td>{{ m.wg_easy_version or "—" }}</td>
+      <td class="muted">{{ m.ip }}</td>
+      <td>{{ m.last_seen|ago }}</td>
+      <td>{{ m.first_seen|date }}</td>
+      <td>
+        <form method="post" action="/admin/machines/{{ m.id }}/delete" class="inline"
+              onsubmit="return confirm('Retirer cette machine de la liste ? Elle réapparaîtra à son prochain rapport.')">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Retirer</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">Aucune machine n'a encore envoyé de rapport. Le premier arrive à l'ouverture du menu admin, puis chaque jour.</p>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Modifier</h2>
+  {% set remaining = ((client.expires_at - now()) // 86400 + 1) if client.expires_at and client.expires_at > now() else 0 %}
+  <form method="post" action="/admin/clients/{{ client.id }}/edit">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <label>Nom <input name="name" value="{{ client.name }}" maxlength="80" required></label>
+      <label>Validité à partir d'aujourd'hui (jours, 0 = illimitée)
+        <input name="days" type="number" min="0" value="{{ remaining }}" style="width: 120px"></label>
+    </div>
+    <p><label>Notes <textarea name="notes" maxlength="500">{{ client.notes }}</textarea></label></p>
+    <button class="primary">Enregistrer</button>
+    <span class="muted">Créé le {{ client.created_at|date }} · expiration : {{ client.expires_at|date if client.expires_at else "illimitée" }}</span>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>Jeton <code>…{{ client.token_hint }}</code></h2>
+  <div class="row">
+    {% if client.revoked %}
+    <form method="post" action="/admin/clients/{{ client.id }}/activate" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button>Réactiver</button></form>
+    {% else %}
+    <form method="post" action="/admin/clients/{{ client.id }}/revoke" class="inline"
+          onsubmit="return confirm('Révoquer le jeton ? Les machines de ce client ne recevront plus les mises à jour.')">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Révoquer</button></form>
+    {% endif %}
+    <form method="post" action="/admin/clients/{{ client.id }}/regenerate" class="inline"
+          onsubmit="return confirm('Générer un nouveau jeton ? L\'ancien cessera de fonctionner immédiatement : il faudra saisir le nouveau sur chaque machine.')">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button>Générer un nouveau jeton</button></form>
+    <form method="post" action="/admin/clients/{{ client.id }}/delete" class="inline"
+          onsubmit="return confirm('Supprimer définitivement ce client et l\'historique de ses machines ?')">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Supprimer le client</button></form>
+  </div>
+</div>
+{% endblock %}

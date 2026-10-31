@@ -9,7 +9,7 @@ maintenance_menu() {
             update   "⬆️  Mettre à jour le système" \
             clean    "🧹 Nettoyer (paquets et images Docker inutilisés)" \
             hostname "🏷️  Changer le nom de la machine" \
-            token    "🔑 Jeton GitHub (dépôt privé) : $(token_status)" \
+            token    "🔑 Accès aux mises à jour ($(token_status))" \
             log     "📜 Journal du script")" || return 0
         case "$choice" in
             update)   full_system_update ;;
@@ -51,75 +51,198 @@ system_cleanup() {
 }
 
 ##############################
-#   JETON GITHUB             #
+#   ACCÈS AUX MISES À JOUR   #
 ##############################
+# Serveur de distribution (jeton client) ou GitHub direct (jeton GitHub).
 
-SYSTEM_TOKEN_FILE="/etc/wireguard-easy-script/token"
-USER_TOKEN_REL=".config/wireguard-easy-script/token"
+SYSTEM_CONFIG_DIR="/etc/wireguard-easy-script"
+SYSTEM_TOKEN_FILE="$SYSTEM_CONFIG_DIR/token"
+SYSTEM_SERVER_FILE="$SYSTEM_CONFIG_DIR/server"
+USER_CONFIG_REL=".config/wireguard-easy-script"
+USER_TOKEN_REL="$USER_CONFIG_REL/token"
+REPORT_UNIT="wireguard-easy-report"
 
-token_status() { [[ -s "$SYSTEM_TOKEN_FILE" ]] && echo "configuré" || echo "absent"; }
+token_status() {
+    local where="GitHub"
+    [[ -s "$SYSTEM_SERVER_FILE" ]] && where="serveur"
+    [[ -s "$SYSTEM_TOKEN_FILE" ]] && echo "$where, jeton configuré" || echo "$where, sans jeton"
+}
 
-# Vrai si le jeton donne accès au dépôt
+# Recalcule les URLs après un changement de serveur (même logique que l'amorçage)
+access_reload() {
+    DIST_URL="$(read_config server)"; DIST_URL="${DIST_URL:-$DEFAULT_DIST_URL}"; DIST_URL="${DIST_URL%/}"
+    RAW_BASE_URL="${DIST_URL:+$DIST_URL/raw}"; RAW_BASE_URL="${RAW_BASE_URL:-$GITHUB_RAW_URL}"
+}
+
+# Vrai si le jeton donne accès aux fichiers
 token_test() {
     WG_GITHUB_TOKEN="$1" fetch_url "$RAW_BASE_URL/$BRANCH/version.txt" | grep -qE '^[0-9]+\.[0-9]+'
 }
 
-# Copie le jeton système chez chaque compte qui a le gestionnaire WireGuard
-token_sync_users() {
-    local u home n=0
-    while read -r u; do
-        home="$(user_home "$u")"
-        [[ -d "$home/$USER_SCRIPT_DIRNAME" ]] || continue
-        if [[ -s "$SYSTEM_TOKEN_FILE" ]]; then
-            install -d -m 700 -o "$u" -g "$(id -gn "$u")" "$home/.config" "$home/.config/wireguard-easy-script"
-            install -m 600 -o "$u" -g "$(id -gn "$u")" "$SYSTEM_TOKEN_FILE" "$home/$USER_TOKEN_REL"
+# Copie serveur et jeton chez chaque compte ayant le gestionnaire WireGuard
+access_sync_user() {
+    local u="$1" home grp f
+    home="$(user_home "$u")"; grp="$(id -gn "$u")"
+    install -d -m 700 -o "$u" -g "$grp" "$home/.config" "$home/$USER_CONFIG_REL"
+    for f in token server; do
+        if [[ -s "$SYSTEM_CONFIG_DIR/$f" ]]; then
+            install -m 600 -o "$u" -g "$grp" "$SYSTEM_CONFIG_DIR/$f" "$home/$USER_CONFIG_REL/$f"
         else
-            rm -f "$home/$USER_TOKEN_REL"
+            rm -f "$home/$USER_CONFIG_REL/$f"
         fi
-        n=$((n + 1))
+    done
+}
+
+token_sync_users() {
+    local u n=0
+    while read -r u; do
+        [[ -d "$(user_home "$u")/$USER_SCRIPT_DIRNAME" ]] || continue
+        access_sync_user "$u"; n=$((n + 1))
     done < <(list_human_users)
     echo "$n"
 }
 
 token_menu() {
-    local choice token n
-    choice="$(ui_menu "Jeton GitHub" "Le dépôt étant privé, les mises à jour du script et la vérification
-de la version wg-easy utilisent un jeton GitHub en lecture seule.
+    local choice token server n
+    while true; do
+        choice="$(ui_menu "Accès aux mises à jour" "Source : ${DIST_URL:-GitHub (direct)}
+Jeton : $([[ -s "$SYSTEM_TOKEN_FILE" ]] && echo configuré || echo absent)
+Rapport quotidien : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/null || echo inactif)" \
+            server "🌐 Serveur de distribution" \
+            set    "🔑 Enregistrer / remplacer le jeton" \
+            test   "🧪 Tester l'accès" \
+            report "📤 Envoyer le rapport maintenant" \
+            remove "🗑️  Supprimer le jeton")" || return 0
+        case "$choice" in
+            server)
+                server="$(ui_input "Serveur de distribution" "Adresse du serveur (ex. https://wg.mondomaine.fr).\nLaisser vide pour télécharger directement depuis GitHub." "$DIST_URL")" || continue
+                server="${server%/}"
+                if [[ -n "$server" && ! "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+                    ui_error "Serveur" "Adresse invalide : elle doit commencer par https://"
+                    continue
+                fi
+                if [[ -n "$server" ]]; then printf '%s\n' "$server" > "$SYSTEM_SERVER_FILE"; else rm -f "$SYSTEM_SERVER_FILE"; fi
+                access_reload
+                n="$(token_sync_users)"
+                log_msg INFO "serveur de distribution : ${server:-GitHub}"
+                ui_ok "Serveur" "Source des mises à jour : ${DIST_URL:-GitHub}.\nPensez à enregistrer le jeton correspondant."
+                ;;
+            set)
+                token="$(ui_password "Jeton" "Collez le jeton fourni (wges_... pour le serveur, github_pat_... pour GitHub) :")" || continue
+                token="$(tr -d '\r\n ' <<< "$token")"
+                [[ -n "$token" ]] || continue
+                if ! token_test "$token"; then
+                    ui_error "Jeton" "Ce jeton ne donne pas accès aux mises à jour.\n\n$(WG_GITHUB_TOKEN="$token" fetch_error_reason "$RAW_BASE_URL/$BRANCH/version.txt")"
+                    continue
+                fi
+                install -d -m 700 "$SYSTEM_CONFIG_DIR"
+                (umask 077; printf '%s\n' "$token" > "$SYSTEM_TOKEN_FILE")
+                n="$(token_sync_users)"
+                log_msg INFO "jeton enregistré (copié chez $n compte(s))"
+                report_timer_install
+                send_report >/dev/null 2>&1
+                ui_ok "Jeton" "Jeton valide et enregistré.\nCopié chez $n compte(s) ayant le gestionnaire WireGuard."
+                ;;
+            test)
+                if token_test "$(read_config token)"; then
+                    ui_ok "Accès" "Accès aux mises à jour : OK (${DIST_URL:-GitHub})."
+                else
+                    ui_error "Accès" "$(fetch_error_reason "$RAW_BASE_URL/$BRANCH/version.txt")"
+                fi
+                ;;
+            report)
+                if [[ -z "$DIST_URL" ]]; then
+                    ui_msg "Rapport" "Le rapport n'est envoyé qu'à un serveur de distribution."
+                elif send_report; then
+                    ui_ok "Rapport" "Rapport envoyé :\n$(report_summary)"
+                else
+                    ui_error "Rapport" "Échec de l'envoi.\n\n$(fetch_error_reason "$DIST_URL/healthz")"
+                fi
+                ;;
+            remove)
+                ui_yesno "Jeton" "Supprimer le jeton ?\nLes mises à jour automatiques ne fonctionneront plus." || continue
+                rm -f "$SYSTEM_TOKEN_FILE"
+                n="$(token_sync_users)"
+                log_msg INFO "jeton supprimé"
+                ui_ok "Jeton" "Jeton supprimé (et chez $n compte(s))."
+                ;;
+        esac
+    done
+}
 
-Jeton : $(token_status)" \
-        set    "Enregistrer / remplacer le jeton" \
-        test   "Tester l'accès au dépôt" \
-        remove "Supprimer le jeton")" || return 0
-    case "$choice" in
-        set)
-            token="$(ui_password "Jeton GitHub" "Collez le jeton (fine-grained, dépôt Wireguard-easy-script, droit Contents : Read-only) :")" || return 0
-            token="$(tr -d '\r\n ' <<< "$token")"
-            [[ -n "$token" ]] || return 0
-            if ! token_test "$token"; then
-                ui_error "Jeton GitHub" "Ce jeton ne donne pas accès au dépôt.\n\n$(WG_GITHUB_TOKEN="$token" fetch_error_reason "$RAW_BASE_URL/$BRANCH/version.txt")"
-                return 1
-            fi
-            install -d -m 700 "$(dirname "$SYSTEM_TOKEN_FILE")"
-            (umask 077; printf '%s\n' "$token" > "$SYSTEM_TOKEN_FILE")
-            n="$(token_sync_users)"
-            log_msg INFO "jeton GitHub enregistré (copié chez $n compte(s))"
-            ui_ok "Jeton GitHub" "Jeton valide et enregistré.\nCopié chez $n compte(s) ayant le gestionnaire WireGuard."
-            ;;
-        test)
-            if [[ ! -s "$SYSTEM_TOKEN_FILE" ]]; then
-                ui_msg "Jeton GitHub" "Aucun jeton enregistré."
-            elif token_test "$(cat "$SYSTEM_TOKEN_FILE")"; then
-                ui_ok "Jeton GitHub" "Accès au dépôt : OK."
-            else
-                ui_error "Jeton GitHub" "$(fetch_error_reason "$RAW_BASE_URL/$BRANCH/version.txt")"
-            fi
-            ;;
-        remove)
-            ui_yesno "Jeton GitHub" "Supprimer le jeton ?\nLes mises à jour automatiques ne fonctionneront plus." || return 0
-            rm -f "$SYSTEM_TOKEN_FILE"
-            n="$(token_sync_users)"
-            log_msg INFO "jeton GitHub supprimé"
-            ui_ok "Jeton GitHub" "Jeton supprimé (et chez $n compte(s))."
-            ;;
-    esac
+##############################
+#   RAPPORT D'INSTALLATION   #
+##############################
+# Envoyé au serveur de distribution : aucune donnée personnelle, seulement des
+# compteurs (comptes WireGuard, clients VPN) et les versions installées.
+
+# Identifiant anonyme et stable de la machine
+report_machine_id() {
+    sha256sum /etc/machine-id 2>/dev/null | cut -c1-32
+}
+
+# Comptes ayant le gestionnaire WireGuard installé
+report_accounts() {
+    local u n=0
+    while read -r u; do
+        [[ -f "$(user_home "$u")/$USER_SCRIPT_DIRNAME/config_wg.sh" ]] && n=$((n + 1))
+    done < <(list_human_users)
+    echo "$n"
+}
+
+# Clients VPN déclarés dans WireGuard (pairs de l'interface du container)
+report_vpn_clients() {
+    docker exec wg-easy wg show all peers 2>/dev/null | grep -c . || true
+}
+
+report_json() {
+    local wg
+    wg="$(docker inspect -f '{{.Config.Image}}' wg-easy 2>/dev/null)"; wg="${wg##*:}"
+    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d}' \
+        "$(report_machine_id)" "$(hostname | tr -cd 'A-Za-z0-9.-')" "$(app_version)" "$wg" \
+        "$(report_accounts)" "$(report_vpn_clients)"
+}
+
+report_summary() {
+    printf 'Machine : %s\nComptes WireGuard : %s\nClients VPN : %s' "$(hostname)" "$(report_accounts)" "$(report_vpn_clients)"
+}
+
+send_report() {
+    local token
+    [[ -n "$DIST_URL" ]] || return 0
+    token="$(read_config token)"
+    [[ -n "$token" && -s /etc/machine-id ]] || return 1
+    # Jeton via stdin : invisible dans la liste des processus
+    printf 'header = "Authorization: token %s"\n' "$token" \
+        | curl -K - -fsS -m 15 -H 'Content-Type: application/json' -d "$(report_json)" \
+            "$DIST_URL/api/report" >/dev/null
+}
+
+# Timer systemd : rapport (et mise à jour du script) une fois par jour
+report_timer_install() {
+    [[ -n "$DIST_URL" ]] || return 0
+    cat > "/etc/systemd/system/$REPORT_UNIT.service" <<EOF
+[Unit]
+Description=Wireguard Easy Script : rapport quotidien au serveur de distribution
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $SCRIPT_DIR/admin_menu.sh --report
+EOF
+    cat > "/etc/systemd/system/$REPORT_UNIT.timer" <<EOF
+[Unit]
+Description=Wireguard Easy Script : rapport quotidien
+
+[Timer]
+OnBootSec=10min
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload && systemctl enable --now "$REPORT_UNIT.timer" >/dev/null 2>&1
 }

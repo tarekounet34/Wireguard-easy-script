@@ -113,7 +113,7 @@ fetch_error_reason() {
         28) echo "Délai dépassé vers $host : réseau très lent ou flux bloqué." ;;
         22) if [[ -z "$(github_token)" ]]; then
                 echo "Accès refusé par GitHub : le dépôt est privé et aucun jeton n'est configuré.
-Administrateur : Système → Jeton GitHub."
+Administrateur : Système → Accès aux mises à jour."
             else
                 echo "Accès refusé par GitHub : le jeton est invalide, expiré,
 ou n'a pas accès au dépôt (droit Contents : lecture)."

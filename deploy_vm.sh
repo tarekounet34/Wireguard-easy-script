@@ -60,7 +60,7 @@ SSH=(ssh -p "$PORT" -o ConnectTimeout=10)
 
 echo "📦 Envoi vers $TARGET:$DEST ..."
 # tar via SSH : pas besoin de rsync sur la VM ; .git et fichiers Windows exclus
-tar --exclude=.git --exclude=.github --exclude='*.ps1' --exclude='*.backup.*' -czf - . \
+tar --exclude=.git --exclude=.github --exclude=server --exclude='*.ps1' --exclude='*.backup.*' -czf - . \
     | "${SSH[@]}" "$TARGET" "mkdir -p '$DEST' && tar -xzf - -C '$DEST' && chmod +x '$DEST'/*.sh '$DEST'/lib/*.sh '$DEST'/lib_admin/*.sh"
 echo "✅ Déploiement terminé."
 

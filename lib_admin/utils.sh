@@ -7,6 +7,10 @@ admin_init() {
     ui_init
     log_msg INFO "ouverture du menu d'administration"
     check_and_install_docker
+    if [[ -n "$DIST_URL" ]]; then
+        [[ -f "/etc/systemd/system/$REPORT_UNIT.timer" ]] || report_timer_install
+        ( send_report >/dev/null 2>&1 & )
+    fi
 }
 
 system_summary() {

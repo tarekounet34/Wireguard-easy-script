@@ -1,0 +1,72 @@
+# Serveur de distribution et console clients
+
+Sert le script aux machines de vos clients et vous montre qui l'utilise.
+
+```
+Machine client ──(jeton client wges_…)──▶ ce serveur ──(votre jeton GitHub)──▶ dépôt privé
+```
+
+- **Un jeton par client** : création, expiration, révocation, régénération.
+- **Par client** : nombre de machines (actives sur 7 jours), de comptes WireGuard
+  et de clients VPN, avec le détail de chaque machine (versions, dernier rapport).
+- Votre jeton GitHub reste sur le serveur : les clients n'accèdent ni à GitHub
+  ni aux fichiers hors du script (code du serveur, CI, outils de release).
+- Les jetons clients ne sont stockés que sous forme d'empreinte SHA-256.
+
+## Installation
+
+Il faut une machine joignable depuis Internet (VPS ou box avec redirection des
+ports 80 et 443), Docker, et un nom de domaine qui pointe vers elle.
+
+```bash
+git clone https://github.com/tarekounet34/Wireguard-easy-script.git   # ou copiez le dossier server/
+cd Wireguard-easy-script/server
+cp .env.example .env
+nano .env          # DOMAIN, ADMIN_PASSWORD, SECRET_KEY, GITHUB_TOKEN
+docker compose up -d --build
+```
+
+Caddy obtient le certificat HTTPS automatiquement. La console est sur
+`https://votre-domaine/admin`.
+
+`SECRET_KEY` se génère avec :
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+## Ajouter un client
+
+1. Console → **Nouveau client** : nom, durée de validité.
+2. Le jeton s'affiche **une seule fois**, avec la commande d'installation à lancer
+   sur la machine du client.
+3. Sur une machine déjà installée : `admin_menu.sh` → **Système → Accès aux mises
+   à jour** → saisir l'adresse du serveur puis le jeton.
+
+Pour que toutes les nouvelles installations utilisent ce serveur sans saisie,
+mettez son adresse dans `DEFAULT_DIST_URL` en tête de `admin_menu.sh` et de
+`config_wg.sh`, puis publiez une version.
+
+## Ce que les machines envoient
+
+Une fois par jour (timer systemd `wireguard-easy-report`) et à chaque ouverture
+du menu admin :
+
+| Champ | Contenu |
+|---|---|
+| `machine_id` | empreinte de `/etc/machine-id` (anonyme, stable) |
+| `hostname` | nom de la machine |
+| `script_version`, `wg_easy_version` | versions installées |
+| `accounts` | comptes ayant le gestionnaire WireGuard |
+| `vpn_clients` | nombre de clients déclarés dans WireGuard (aucun nom ni clé) |
+
+L'adresse IP de la machine est aussi enregistrée.
+
+## Sauvegarde
+
+Toutes les données sont dans le volume Docker `data` (fichier SQLite) :
+
+```bash
+docker compose exec app python -c "import sqlite3; sqlite3.connect('/data/wges.db').backup(sqlite3.connect('/data/backup.db'))"
+docker compose cp app:/data/backup.db ./wges-backup-$(date +%F).db
+```
