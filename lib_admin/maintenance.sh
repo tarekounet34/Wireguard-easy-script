@@ -105,7 +105,8 @@ token_sync_users() {
 token_menu() {
     local choice token server n
     while true; do
-        choice="$(ui_menu "Accès aux mises à jour" "Source : ${DIST_URL:-GitHub (direct)}
+        choice="$(ui_menu "Accès aux mises à jour" "$(console_status_text)
+Source : ${DIST_URL:-GitHub (direct)}
 Jeton : $([[ -s "$SYSTEM_TOKEN_FILE" ]] && echo configuré || echo absent)
 Rapport quotidien : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/null || echo inactif)" \
             server "🌐 Serveur de distribution" \
@@ -160,9 +161,9 @@ Continuer ?"; then
                 if [[ -z "$DIST_URL" ]]; then
                     ui_msg "Rapport" "Le rapport n'est envoyé qu'à un serveur de distribution."
                 elif send_report; then
-                    ui_ok "Rapport" "Rapport envoyé :\n$(report_summary)"
+                    ui_ok "Rapport" "$(console_status_text)\n\n$(report_summary)"
                 else
-                    ui_error "Rapport" "Échec de l'envoi.\n\n$(fetch_error_reason "$DIST_URL/healthz")"
+                    ui_error "Rapport" "$(console_status_text)"
                 fi
                 ;;
             remove)
@@ -213,15 +214,59 @@ report_summary() {
     printf 'Machine : %s\nComptes WireGuard : %s\nClients VPN : %s' "$(hostname)" "$(report_accounts)" "$(report_vpn_clients)"
 }
 
+# Dernier résultat du rapport : « ok|horodatage|client » ou « err|horodatage|raison »
+REPORT_STATUS_FILE="$SYSTEM_CONFIG_DIR/console-status"
+
 send_report() {
-    local token
+    local token response rc client
     [[ -n "$DIST_URL" ]] || return 0
     token="$(read_config token)"
-    [[ -n "$token" && -s /etc/machine-id ]] || return 1
+    if [[ -z "$token" ]]; then
+        _report_status err "aucun jeton configuré"; return 1
+    fi
+    if [[ ! -s /etc/machine-id ]]; then
+        _report_status err "/etc/machine-id absent"; return 1
+    fi
     # Jeton via stdin : invisible dans la liste des processus
-    printf 'header = "Authorization: token %s"\n' "$token" \
-        | curl -K - -fsS -m 15 -H 'Content-Type: application/json' -d "$(report_json)" \
-            "$DIST_URL/api/report" >/dev/null
+    response="$(printf 'header = "Authorization: token %s"\n' "$token" \
+        | curl -K - -fsS -m 10 -H 'Content-Type: application/json' -d "$(report_json)" \
+            "$DIST_URL/api/report" 2>/dev/null)"
+    rc=$?
+    client="$(sed -n 's/.*"client"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$response")"
+    if (( rc == 0 )) && [[ -n "$client" ]]; then
+        _report_status ok "$client"; return 0
+    fi
+    local reason; reason="$(fetch_error_reason "$DIST_URL/api/report")"
+    _report_status err "${reason%%\\n*}"   # première phrase seulement (avant le premier « \n »)
+    return 1
+}
+
+_report_status() {
+    install -d -m 700 "$SYSTEM_CONFIG_DIR" 2>/dev/null
+    printf '%s|%s|%s\n' "$1" "$(date +%s)" "$2" > "$REPORT_STATUS_FILE" 2>/dev/null
+}
+
+# Ligne d'état pour les en-têtes de menu
+console_status_text() {
+    local state ts info age
+    if [[ -z "$DIST_URL" ]]; then
+        echo "Mises à jour : GitHub (pas de console)"
+        return
+    fi
+    if [[ ! -s "$REPORT_STATUS_FILE" ]]; then
+        echo "Console : ⏳ jamais contactée ($DIST_URL)"
+        return
+    fi
+    IFS='|' read -r state ts info < "$REPORT_STATUS_FILE"
+    age=$(( $(date +%s) - ${ts:-0} ))
+    if (( age < 3600 )); then age="il y a $(( age / 60 )) min"
+    elif (( age < 86400 )); then age="il y a $(( age / 3600 )) h"
+    else age="il y a $(( age / 86400 )) j"; fi
+    if [[ "$state" == "ok" ]]; then
+        echo "Console : ✅ connectée • client « $info » • $age"
+    else
+        echo "Console : ❌ non connectée ($age) : $info"
+    fi
 }
 
 # Timer systemd : rapport (et mise à jour du script) une fois par jour

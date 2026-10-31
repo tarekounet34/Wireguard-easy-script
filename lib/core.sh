@@ -111,7 +111,15 @@ fetch_error_reason() {
         6)  echo "Le nom $host n'est pas résolu (DNS).\nVérifiez les serveurs DNS dans /etc/resolv.conf." ;;
         7)  echo "Connexion à $host impossible : pas d'accès Internet\n(passerelle, box ou pare-feu)." ;;
         28) echo "Délai dépassé vers $host : réseau très lent ou flux bloqué." ;;
-        22) if [[ -z "$(github_token)" ]]; then
+        22) if [[ -n "${DIST_URL:-}" && "$url" == "$DIST_URL"/* ]]; then
+                if [[ -z "$(github_token)" ]]; then
+                    echo "Accès refusé par la console : aucun jeton configuré.
+Administrateur : Système → Accès aux mises à jour."
+                else
+                    echo "Accès refusé par la console : jeton inconnu, révoqué ou expiré.
+Demandez un nouveau jeton à votre prestataire."
+                fi
+            elif [[ -z "$(github_token)" ]]; then
                 echo "Accès refusé par GitHub : le dépôt est privé et aucun jeton n'est configuré.
 Administrateur : Système → Accès aux mises à jour."
             else
