@@ -15,7 +15,7 @@ get_physical_interface() {
 
 is_dhcp_enabled() {
     local iface="$1"
-    grep -qE "^[[:space:]]*iface[[:space:]]+$iface[[:space:]]+inet[[:space:]]+dhcp" "$INTERFACES_FILE" 2>/dev/null && return 0
+    grep -qE "^[[:space:]]*iface[[:space:]]+${iface}[[:space:]]+inet[[:space:]]+dhcp" "$INTERFACES_FILE" 2>/dev/null && return 0
     has_cmd nmcli && nmcli -g IP4.DHCP4.OPTION device show "$iface" 2>/dev/null | grep -q . && return 0
     ip -4 addr show "$iface" 2>/dev/null | grep -q "dynamic"
 }

@@ -23,8 +23,8 @@ set_sshd_option() {
     local key="$1" value="$2" backup effective
     backup="$SSHD_CONFIG.backup-$(date +%Y%m%d-%H%M%S)"
     cp "$SSHD_CONFIG" "$backup" || return 1
-    if grep -qE "^[[:space:]]*#?[[:space:]]*$key[[:space:]]" "$SSHD_CONFIG"; then
-        sed -i -E "0,/^[[:space:]]*#?[[:space:]]*$key[[:space:]].*/s//$key $value/" "$SSHD_CONFIG"
+    if grep -qE "^[[:space:]]*#?[[:space:]]*${key}[[:space:]]" "$SSHD_CONFIG"; then
+        sed -i -E "0,/^[[:space:]]*#?[[:space:]]*${key}[[:space:]].*/s//$key $value/" "$SSHD_CONFIG"
     else
         echo "$key $value" >> "$SSHD_CONFIG"
     fi
