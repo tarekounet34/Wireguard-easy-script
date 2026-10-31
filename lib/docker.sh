@@ -235,7 +235,9 @@ wg_update_container() {
     local_v="$(wg_local_version)"
     remote_v="$(wg_remote_version)"
     if [[ -z "$remote_v" ]]; then
-        ui_error "$title" "Impossible de récupérer la dernière version de wg-easy (réseau ?)."
+        ui_error "$title" "Impossible de récupérer la dernière version de wg-easy.
+
+$(fetch_error_reason "$RAW_BASE_URL/$BRANCH/WG_EASY_VERSION")"
         return 1
     fi
     if [[ -n "$local_v" ]] && ! version_gt "$remote_v" "$local_v"; then

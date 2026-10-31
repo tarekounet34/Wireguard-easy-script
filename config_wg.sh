@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wireguard Easy Script - gestion du service wg-easy (compte utilisateur)
 # Author: Tarek.E
-# Repository: https://github.com/tarekounet/Wireguard-easy-script
+# Repository: https://github.com/tarekounet34/Wireguard-easy-script
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
@@ -12,7 +12,7 @@ cd "$SCRIPT_DIR" || exit 1
 # Ce bloc est volontairement autonome : il doit fonctionner même si lib/ est
 # absent ou ancien. Il est identique dans admin_menu.sh.
 
-RAW_BASE_URL="https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script"
+RAW_BASE_URL="https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script"
 BRANCH="main"
 APP_ENTRY="config_wg.sh"
 APP_FILES=(config_wg.sh version.txt CHANGELOG.md WG_EASY_VERSION

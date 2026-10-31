@@ -4,7 +4,7 @@
 # d'entrée (bloc d'amorçage), car ils servent avant le chargement des modules.
 
 : "${SCRIPT_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-: "${RAW_BASE_URL:=https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script}"
+: "${RAW_BASE_URL:=https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script}"
 : "${BRANCH:=main}"
 readonly APP_AUTHOR="Tarek.E"
 
@@ -84,4 +84,36 @@ compose_file() {
         echo "Docker Compose non disponible" >&2
         return 1
     fi
+}
+
+##############################
+#   DIAGNOSTIC RÉSEAU        #
+##############################
+
+# Explique pourquoi une URL n'a pas pu être téléchargée (message en clair)
+fetch_error_reason() {
+    local url="$1" host rc
+    host="${url#*://}"; host="${host%%/*}"
+    if ! has_cmd curl && ! has_cmd wget; then
+        echo "Ni curl ni wget n'est installé.\nAdministrateur : apt install -y curl"
+        return
+    fi
+    if ! has_cmd curl; then
+        getent hosts "$host" >/dev/null \
+            && echo "Téléchargement impossible depuis $host (wget)." \
+            || echo "Le nom $host n'est pas résolu (DNS).\nVérifiez /etc/resolv.conf."
+        return
+    fi
+    curl -fsS -o /dev/null --connect-timeout 5 --max-time 15 "$url" 2>/dev/null
+    rc=$?
+    case "$rc" in
+        0)  echo "La connexion fonctionne à nouveau (coupure passagère) : réessayez." ;;
+        6)  echo "Le nom $host n'est pas résolu (DNS).\nVérifiez les serveurs DNS dans /etc/resolv.conf." ;;
+        7)  echo "Connexion à $host impossible : pas d'accès Internet\n(passerelle, box ou pare-feu)." ;;
+        28) echo "Délai dépassé vers $host : réseau très lent ou flux bloqué." ;;
+        22) echo "Le fichier n'existe pas sur le serveur (erreur HTTP)." ;;
+        35|51|60|77)
+            echo "Connexion sécurisée refusée (certificat).\nVérifiez la date de la machine : $(date '+%d/%m/%Y %H:%M')\nAdministrateur : apt install -y ca-certificates" ;;
+        *)  echo "Erreur de téléchargement (curl, code $rc)." ;;
+    esac
 }

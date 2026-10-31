@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wireguard Easy Script - menu d'administration technique (root)
 # Author: Tarek.E
-# Repository: https://github.com/tarekounet/Wireguard-easy-script
+# Repository: https://github.com/tarekounet34/Wireguard-easy-script
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
@@ -19,7 +19,7 @@ fi
 ##############################
 # Bloc autonome, identique à celui de config_wg.sh (seules les listes changent).
 
-RAW_BASE_URL="https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script"
+RAW_BASE_URL="https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script"
 BRANCH="main"
 APP_ENTRY="admin_menu.sh"
 LIB_ADMIN_FILES=(utils.sh user_management.sh user.sh ssh.sh network.sh power.sh maintenance.sh docker.sh security.sh)

@@ -17,7 +17,7 @@ Sur une Debian (12 ou 13), en root :
 ```bash
 apt-get install -y curl
 mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
-curl -fsSLO https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/admin_menu.sh
+curl -fsSLO https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
 bash admin_menu.sh
 ```
 
