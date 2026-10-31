@@ -35,6 +35,27 @@ Caddy obtient le certificat HTTPS automatiquement. La console est sur
 python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
+## Tester en local
+
+Sans domaine, sans HTTPS et sans GitHub : le serveur sert les fichiers de votre
+dossier de projet (y compris des modifications non publiées).
+
+```bash
+cd server
+docker compose -f docker-compose.local.yml up --build
+```
+
+Console : <http://localhost:8000/admin> (mot de passe : `test`). Créez un client,
+puis sur la VM de test (en root) :
+
+```bash
+export WG_DIST_URL=http://IP_DU_PC:8000 WG_GITHUB_TOKEN=wges_...
+curl -fsSLO -H "Authorization: token $WG_GITHUB_TOKEN" $WG_DIST_URL/raw/main/admin_menu.sh
+bash admin_menu.sh
+```
+
+Windows doit autoriser le port 8000 en entrée (pare-feu Windows).
+
 ## Ajouter un client
 
 1. Console → **Nouveau client** : nom, durée de validité.

@@ -12,6 +12,7 @@ Configuration (variables d'environnement) :
   GITHUB_REPO      propriétaire/dépôt (défaut : tarekounet34/Wireguard-easy-script)
   DATABASE         chemin SQLite (défaut : /data/wges.db)
   HTTPS_ONLY       1 (défaut) : cookie de session réservé à HTTPS
+  LOCAL_REPO       (test) dossier du projet servi à la place de GitHub
 """
 
 import hashlib
@@ -41,7 +42,8 @@ def require_env(name: str) -> str:
 
 ADMIN_PASSWORD = require_env("ADMIN_PASSWORD")
 SECRET_KEY = require_env("SECRET_KEY")
-GITHUB_TOKEN = require_env("GITHUB_TOKEN")
+LOCAL_REPO = os.environ.get("LOCAL_REPO", "")
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "") if LOCAL_REPO else require_env("GITHUB_TOKEN")
 GITHUB_REPO = os.environ.get("GITHUB_REPO", "tarekounet34/Wireguard-easy-script")
 DATABASE = os.environ.get("DATABASE", "/data/wges.db")
 HTTPS_ONLY = os.environ.get("HTTPS_ONLY", "1") == "1"
@@ -163,6 +165,13 @@ MAIN_TTL = 60  # secondes ; les tags sont immuables et restent en cache
 
 
 def github_raw(ref: str, path: str) -> bytes:
+    if LOCAL_REPO:
+        # Mode test : fichiers du dossier local, quelle que soit la version demandée
+        file = os.path.join(LOCAL_REPO, path)
+        if not os.path.isfile(file):
+            raise HTTPException(404, "Fichier introuvable")
+        with open(file, "rb") as fh:
+            return fh.read()
     key = (ref, path)
     with _cache_lock:
         hit = _cache.get(key)

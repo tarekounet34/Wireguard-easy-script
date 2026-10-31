@@ -117,8 +117,14 @@ Rapport quotidien : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/null || e
             server)
                 server="$(ui_input "Serveur de distribution" "Adresse du serveur (ex. https://wg.mondomaine.fr).\nLaisser vide pour télécharger directement depuis GitHub." "$DIST_URL")" || continue
                 server="${server%/}"
-                if [[ -n "$server" && ! "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-                    ui_error "Serveur" "Adresse invalide : elle doit commencer par https://"
+                if [[ -n "$server" && ! "$server" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+                    ui_error "Serveur" "Adresse invalide (ex. https://wg.mondomaine.fr)."
+                    continue
+                fi
+                if [[ "$server" == http://* ]] && ! ui_yesno "Serveur" "⚠️  Adresse en HTTP non chiffré : le jeton circulera en clair.
+À réserver aux tests sur votre réseau local.
+
+Continuer ?"; then
                     continue
                 fi
                 if [[ -n "$server" ]]; then printf '%s\n' "$server" > "$SYSTEM_SERVER_FILE"; else rm -f "$SYSTEM_SERVER_FILE"; fi
