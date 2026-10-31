@@ -3,6 +3,7 @@ name: ShellCheck
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -14,3 +15,16 @@ jobs:
         run: for f in *.sh lib/*.sh lib_admin/*.sh; do bash -n "$f"; done
       - name: ShellCheck (erreurs)
         run: shellcheck --severity=error --shell=bash *.sh lib/*.sh lib_admin/*.sh
+
+  checksums:
+    # Les clients téléchargent depuis le tag et vérifient SHA256SUMS : il doit être exact
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérification de SHA256SUMS
+        run: sha256sum -c --strict SHA256SUMS
+      - name: version.txt correspond au tag
+        run: |
+          v="$(head -n1 version.txt | tr -d '\r\n ')"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::version.txt ($v) ≠ tag ($GITHUB_REF_NAME)"; exit 1; }
