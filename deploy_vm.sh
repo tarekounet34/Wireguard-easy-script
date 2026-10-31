@@ -58,6 +58,7 @@ tar --exclude=.git --exclude=.github --exclude='*.ps1' --exclude='*.backup.*' -c
 echo "✅ Déploiement terminé."
 
 case "$RUN" in
-    admin)  exec "${SSH[@]}" -t "$TARGET" "cd '$DEST' && sudo WG_SKIP_UPDATE=1 ./admin_menu.sh" ;;
+    # En root (Debian minimal sans sudo), pas de sudo
+    admin)  exec "${SSH[@]}" -t "$TARGET" "cd '$DEST' && if [ \"\$(id -u)\" -eq 0 ]; then WG_SKIP_UPDATE=1 ./admin_menu.sh; else sudo WG_SKIP_UPDATE=1 ./admin_menu.sh; fi" ;;
     config) exec "${SSH[@]}" -t "$TARGET" "cd '$DEST' && WG_SKIP_UPDATE=1 ./config_wg.sh" ;;
 esac
