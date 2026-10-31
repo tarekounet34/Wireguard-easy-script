@@ -45,16 +45,16 @@ cd server
 docker compose -f docker-compose.local.yml up --build
 ```
 
-Console : <http://localhost:8000/admin> (mot de passe : `test`). Créez un client,
+Console : <http://localhost:8765/admin> (mot de passe : `test`). Créez un client,
 puis sur la VM de test (en root) :
 
 ```bash
-export WG_DIST_URL=http://IP_DU_PC:8000 WG_GITHUB_TOKEN=wges_...
+export WG_DIST_URL=http://IP_DU_PC:8765 WG_GITHUB_TOKEN=wges_...
 curl -fsSLO -H "Authorization: token $WG_GITHUB_TOKEN" $WG_DIST_URL/raw/main/admin_menu.sh
 bash admin_menu.sh
 ```
 
-Windows doit autoriser le port 8000 en entrée (pare-feu Windows).
+Windows doit autoriser le port 8765 en entrée (pare-feu Windows).
 
 ## Ajouter un client
 

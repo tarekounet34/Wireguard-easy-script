@@ -1,11 +1,12 @@
 # Test en local : sans HTTPS, sans GitHub, les fichiers viennent du dossier du projet.
 #   docker compose -f docker-compose.local.yml up --build
-# Console : http://localhost:8000/admin   (mot de passe : test)
+# Console : http://localhost:8765/admin   (mot de passe : test)
+# Autre port : WGES_PORT=9090 docker compose -f docker-compose.local.yml up --build
 services:
   app:
     build: .
     ports:
-      - "8000:8000"
+      - "${WGES_PORT:-8765}:8000"
     environment:
       ADMIN_PASSWORD: test
       SECRET_KEY: cle-de-test-locale-ne-pas-utiliser-en-production
