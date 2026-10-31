@@ -48,6 +48,17 @@ secure_release_download() {
 
 auto_update_if_needed() {
     local local_version github_version f
+    # Debian minimale : curl absent par défaut
+    if ! command -v curl >/dev/null 2>&1; then
+        if [[ $EUID -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
+            echo -e "\e[1;33mInstallation de curl...\e[0m"
+            apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null
+        fi
+        if ! command -v curl >/dev/null 2>&1; then
+            echo -e "\e[1;33mcurl absent : étape de mise à jour ignorée.\e[0m"
+            return
+        fi
+    fi
     local_version="$(head -n1 version.txt 2>/dev/null | tr -d '\n\r ')"
     github_version="$(curl -fsSL --connect-timeout 5 --max-time 10 "$RAW_BASE_URL/main/version.txt" 2>/dev/null | head -n1 | tr -d '\n\r ')"
 

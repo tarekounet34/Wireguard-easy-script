@@ -192,12 +192,47 @@ install_docker() {
 # 0 = docker présent et démon OK
 # 1 = docker absent
 # 2 = docker présent mais démon indisponible
+# Installation de Docker depuis le dépôt officiel (Debian)
+install_docker_debian() {
+    local codename arch
+    codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
+    arch="$(dpkg --print-architecture)"
+    if [[ -z "$codename" ]]; then
+        echo -e "\e[1;31m❌ Version de Debian non détectée.\e[0m"
+        return 1
+    fi
+    echo -e "\e[1;36m📦 Installation de Docker ($codename/$arch)...\e[0m"
+    apt-get update \
+        && apt-get install -y ca-certificates curl \
+        && install -m 0755 -d /etc/apt/keyrings \
+        && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+        && chmod a+r /etc/apt/keyrings/docker.asc \
+        && echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $codename stable" \
+            > /etc/apt/sources.list.d/docker.list \
+        && apt-get update \
+        && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+        && systemctl enable --now docker
+}
+
 check_and_install_docker() {
-    # Vérifier la commande docker
+    # Vérifier la commande docker, proposer l'installation si absente
     if ! command -v docker &>/dev/null; then
         echo -e "\n\e[1;31m❌ Docker n'est pas installé sur ce système.\e[0m"
-        echo -e "\e[1;33m➡️  Installez Docker manuellement puis relancez le script.\e[0m"
-        return 1
+        if [[ $EUID -ne 0 ]] || ! command -v apt-get &>/dev/null; then
+            echo -e "\e[1;33m➡️  Installez Docker manuellement (ou relancez en root sur Debian) puis relancez le script.\e[0m"
+            return 1
+        fi
+        local answer=""
+        read -r -p $'\e[1;33mInstaller Docker maintenant depuis le dépôt officiel ? (o/N) : \e[0m' answer || true
+        if [[ "${answer,,}" != "o" ]]; then
+            echo -e "\e[1;33m➡️  Installation annulée.\e[0m"
+            return 1
+        fi
+        if ! install_docker_debian; then
+            echo -e "\e[1;31m❌ Échec de l'installation de Docker.\e[0m"
+            return 1
+        fi
+        echo -e "\e[1;32m✅ Docker installé.\e[0m"
     fi
 
     # Vérifier que le démon Docker répond
