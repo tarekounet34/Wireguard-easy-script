@@ -7,7 +7,8 @@
   <div class="stat"><b>{{ clients|length }}</b><span>clients</span></div>
   <div class="stat"><b>{{ totals.machines_active }}</b><span>machines actives (7 j) sur {{ totals.machines }}</span></div>
   <div class="stat"><b>{{ totals.accounts }}</b><span>comptes WireGuard</span></div>
-  <div class="stat"><b>{{ totals.vpn_clients }}</b><span>clients VPN</span></div>
+  <div class="stat"><b>{{ totals.vpn_connected }} <span class="muted" style="font-size:15px">/ {{ totals.vpn_clients }}</span></b><span>clients VPN connectés</span></div>
+  <div class="stat"><b>{{ totals.traffic_30d|bytes }}</b><span>trafic VPN sur 30 jours</span></div>
 </div>
 
 <div class="panel">
@@ -26,7 +27,7 @@
   <table>
     <tr>
       <th>Client</th><th>État</th><th class="num">Machines actives</th><th class="num">Comptes WireGuard</th>
-      <th class="num">Clients VPN</th><th>Dernier rapport</th><th>Expiration</th><th>Jeton</th>
+      <th class="num">VPN connectés</th><th class="num">Trafic 30 j</th><th>Dernier rapport</th><th>Expiration</th><th>Jeton</th>
     </tr>
     {% for c in clients %}
     {% set st = client_status(c) %}
@@ -35,7 +36,8 @@
       <td><span class="badge {{ st }}">{{ st }}</span></td>
       <td class="num">{{ c.machines_active }} <span class="muted">/ {{ c.machines }}</span></td>
       <td class="num">{{ c.accounts }}</td>
-      <td class="num">{{ c.vpn_clients }}</td>
+      <td class="num">{{ c.vpn_connected }} <span class="muted">/ {{ c.vpn_clients }}</span></td>
+      <td class="num">{{ c.traffic_30d|bytes }}</td>
       <td>{{ c.last_report|ago }}</td>
       <td>{{ c.expires_at|date if c.expires_at else "illimitée" }}</td>
       <td class="muted"><code>…{{ c.token_hint }}</code></td>

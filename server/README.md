@@ -68,10 +68,23 @@ Pour que toutes les nouvelles installations utilisent ce serveur sans saisie,
 mettez son adresse dans `DEFAULT_DIST_URL` en tête de `admin_menu.sh` et de
 `config_wg.sh`, puis publiez une version.
 
+## Déployer les mises à jour
+
+Les machines interrogent la console **toutes les 15 minutes** (timer systemd
+`wireguard-easy-report`). Aucune connexion entrante n'est nécessaire chez le
+client : une consigne s'applique au plus tard 15 minutes après.
+
+- **Script** : chaque machine installe la dernière version publiée. Pour un
+  déploiement progressif, **figez** un client sur une version (fiche client →
+  Mises à jour), publiez, testez sur un client pilote, puis défigez les autres.
+- **wg-easy** : fiche client → **Déployer** une version. Chaque machine
+  sauvegarde ses clients VPN, met à jour le container, et revient à l'ancienne
+  version en cas d'échec. La colonne « Déploiement » suit chaque machine
+  (en attente, à jour, échec).
+
 ## Ce que les machines envoient
 
-Une fois par jour (timer systemd `wireguard-easy-report`) et à chaque ouverture
-du menu admin :
+Toutes les 15 minutes et à chaque ouverture du menu admin :
 
 | Champ | Contenu |
 |---|---|
@@ -79,9 +92,12 @@ du menu admin :
 | `hostname` | nom de la machine |
 | `script_version`, `wg_easy_version` | versions installées |
 | `accounts` | comptes ayant le gestionnaire WireGuard |
-| `vpn_clients` | nombre de clients déclarés dans WireGuard (aucun nom ni clé) |
+| `vpn_clients`, `vpn_connected` | clients VPN configurés / connectés (poignée de main < 3 min) |
+| `rx_bytes`, `tx_bytes` | trafic WireGuard total (compteurs du container) |
 
-L'adresse IP de la machine est aussi enregistrée.
+Seuls des totaux sont envoyés : aucun nom d'appareil, aucune clé, aucune IP
+d'utilisateur VPN. L'adresse IP de la machine est enregistrée. L'historique
+(graphiques) est conservé 90 jours.
 
 ## Sauvegarde
 

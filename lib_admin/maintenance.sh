@@ -108,7 +108,7 @@ token_menu() {
         choice="$(ui_menu "Accès aux mises à jour" "$(console_status_text)
 Source : ${DIST_URL:-GitHub (direct)}
 Jeton : $([[ -s "$SYSTEM_TOKEN_FILE" ]] && echo configuré || echo absent)
-Rapport quotidien : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/null || echo inactif)" \
+Rapport toutes les 15 min : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/null || echo inactif)" \
             server "🌐 Serveur de distribution" \
             set    "🔑 Enregistrer / remplacer le jeton" \
             test   "🧪 Tester l'accès" \
@@ -197,21 +197,30 @@ report_accounts() {
     echo "$n"
 }
 
-# Clients VPN déclarés dans WireGuard (pairs de l'interface du container)
-report_vpn_clients() {
-    docker exec wg-easy wg show all peers 2>/dev/null | grep -c . || true
+# Statistiques WireGuard : « configurés connectés octets_reçus octets_envoyés ».
+# Un client est connecté si sa dernière poignée de main date de moins de 3 minutes.
+report_wg_stats() {
+    docker exec wg-easy wg show all dump 2>/dev/null | awk -v now="$(date +%s)" '
+        NF == 9 { peers++; if ($6 > 0 && now - $6 < 180) up++; rx += $7; tx += $8 }
+        END { printf "%d %d %.0f %.0f\n", peers, up, rx, tx }'
 }
+report_vpn_clients() { read -r n _ < <(report_wg_stats); echo "${n:-0}"; }
 
 report_json() {
-    local wg
+    local wg peers up rx tx
     wg="$(docker inspect -f '{{.Config.Image}}' wg-easy 2>/dev/null)"; wg="${wg##*:}"
-    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d}' \
+    read -r peers up rx tx < <(report_wg_stats)
+    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s"}' \
         "$(report_machine_id)" "$(hostname | tr -cd 'A-Za-z0-9.-')" "$(app_version)" "$wg" \
-        "$(report_accounts)" "$(report_vpn_clients)"
+        "$(report_accounts)" "${peers:-0}" "${up:-0}" "${rx:-0}" "${tx:-0}" \
+        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")"
 }
 
 report_summary() {
-    printf 'Machine : %s\nComptes WireGuard : %s\nClients VPN : %s' "$(hostname)" "$(report_accounts)" "$(report_vpn_clients)"
+    local peers up _r _t
+    read -r peers up _r _t < <(report_wg_stats)
+    printf 'Machine : %s\nComptes WireGuard : %s\nClients VPN connectés : %s / %s' \
+        "$(hostname)" "$(report_accounts)" "${up:-0}" "${peers:-0}"
 }
 
 # Dernier résultat du rapport : « ok|horodatage|client » ou « err|horodatage|raison »
@@ -234,11 +243,31 @@ send_report() {
     rc=$?
     client="$(sed -n 's/.*"client"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$response")"
     if (( rc == 0 )) && [[ -n "$client" ]]; then
-        _report_status ok "$client"; return 0
+        _report_status ok "$client"
+        [[ "${1:-}" == "--no-actions" ]] || report_apply_actions "$response"
+        return 0
     fi
     local reason; reason="$(fetch_error_reason "$DIST_URL/api/report")"
     _report_status err "${reason%%\\n*}"   # première phrase seulement (avant le premier « \n »)
     return 1
+}
+
+# Applique les consignes renvoyées par la console, puis renvoie un rapport
+# pour qu'elle voie le résultat tout de suite
+report_apply_actions() {
+    local target u home
+    target="$(sed -n 's/.*"wg_easy_update"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' <<< "$1")"
+    [[ -n "$target" ]] || return 0
+    WG_UPDATE_RESULT=""
+    while read -r u; do
+        home="$(user_home "$u")"
+        [[ -f "$home/docker-wireguard/docker-compose.yml" ]] || continue
+        wg_set_paths "$home"
+        WG_UPDATE_RESULT="$(wg_apply_version "$target" 2>/dev/null | tail -n1)"
+        log_msg INFO "consigne console wg-easy $target ($u) : $WG_UPDATE_RESULT"
+    done < <(list_login_accounts)
+    [[ -n "$WG_UPDATE_RESULT" ]] && send_report --no-actions
+    WG_UPDATE_RESULT=""
 }
 
 _report_status() {
@@ -269,12 +298,15 @@ console_status_text() {
     fi
 }
 
-# Timer systemd : rapport (et mise à jour du script) une fois par jour
+# Timer systemd : rapport, consignes et mise à jour du script toutes les 15 minutes.
+# Réécrit les unités seulement si elles ont changé (mise à niveau du timer quotidien).
 report_timer_install() {
     [[ -n "$DIST_URL" ]] || return 0
+    local before after
+    before="$(cat "/etc/systemd/system/$REPORT_UNIT".{service,timer} 2>/dev/null | sha256sum)"
     cat > "/etc/systemd/system/$REPORT_UNIT.service" <<EOF
 [Unit]
-Description=Wireguard Easy Script : rapport quotidien au serveur de distribution
+Description=Wireguard Easy Script : rapport à la console de distribution
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -284,16 +316,19 @@ ExecStart=/bin/bash $SCRIPT_DIR/admin_menu.sh --report
 EOF
     cat > "/etc/systemd/system/$REPORT_UNIT.timer" <<EOF
 [Unit]
-Description=Wireguard Easy Script : rapport quotidien
+Description=Wireguard Easy Script : rapport toutes les 15 minutes
 
 [Timer]
-OnBootSec=10min
-OnCalendar=daily
-RandomizedDelaySec=2h
+OnBootSec=2min
+OnCalendar=*:0/15
+RandomizedDelaySec=60
 Persistent=true
 
 [Install]
 WantedBy=timers.target
 EOF
-    systemctl daemon-reload && systemctl enable --now "$REPORT_UNIT.timer" >/dev/null 2>&1
+    after="$(cat "/etc/systemd/system/$REPORT_UNIT".{service,timer} 2>/dev/null | sha256sum)"
+    [[ "$before" == "$after" ]] && systemctl is-enabled --quiet "$REPORT_UNIT.timer" && return 0
+    systemctl daemon-reload && systemctl enable --now "$REPORT_UNIT.timer" >/dev/null 2>&1 \
+        && systemctl restart "$REPORT_UNIT.timer" >/dev/null 2>&1
 }

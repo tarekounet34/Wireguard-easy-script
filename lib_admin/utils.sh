@@ -8,7 +8,7 @@ admin_init() {
     log_msg INFO "ouverture du menu d'administration"
     check_and_install_docker
     if [[ -n "$DIST_URL" ]]; then
-        [[ -f "/etc/systemd/system/$REPORT_UNIT.timer" ]] || report_timer_install
+        report_timer_install
         send_report >/dev/null 2>&1   # rapide (10 s max) : l'état affiché est à jour
     fi
 }
