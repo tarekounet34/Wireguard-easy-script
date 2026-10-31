@@ -12,6 +12,13 @@ declare -A COLORS=(
     [NC]='\033[0m'
 )
 
+# Raccourcis utilisés par plusieurs modules (power.sh, user.sh...)
+YELLOW="\033[1;33m"
+WHITE="\033[1;37m"
+RED="\033[1;31m"
+GREEN="\033[1;32m"
+NC="\033[0m"
+
 color() {
     local c="$1"; shift
     echo -e "${COLORS[$c]}$*${COLORS[NC]}"

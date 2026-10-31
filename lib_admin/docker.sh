@@ -7,7 +7,7 @@ reset_user_docker_wireguard() {
     # Détecter s'il existe au moins une configuration docker-wireguard utilisateur
     local FILTERED_USERS=()
     local FILTERED_PATHS=()
-    for user in $(awk -F: '($3>=1000)&&($1!="nobody")&&($7!="/usr/sbin/nologin")&&($7!="/bin/false")&&($7!="/sbin/nologin")&&($7!="")&&($1!~"^_")&&($1!~"^systemd")&&($1!~"^daemon")&&($1!~"^mail")&&($1!~"^ftp")&&($1!~"^www-data")&&($1!~"^backup")&&($1!~"^list")&&($1!~"^proxy")&&($1!~"^uucp")&&($1!~"^news")&&($1!~"^gnats"){print $1}' /etc/passwd); do
+    for user in $(list_human_users); do
         local home
         home=$(getent passwd "$user" | cut -d: -f6)
         local docker_wg_path="$home/docker-wireguard"

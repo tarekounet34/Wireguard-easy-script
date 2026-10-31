@@ -53,3 +53,12 @@ is_human_user() {
     [[ "$username" != "uuidd" ]] || return 1
     return 0
 }
+
+# Liste les utilisateurs humains (un par ligne), selon les règles de is_human_user
+list_human_users() {
+    local name
+    getent passwd | cut -d: -f1 | while read -r name; do
+        is_human_user "$name" && echo "$name"
+    done
+    return 0
+}

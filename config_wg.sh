@@ -7,45 +7,29 @@
 GITHUB_USER="tarekounet"
 GITHUB_REPO="Wireguard-easy-script"
 BRANCH="main"
+RAW_BASE_URL="https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO"
+
+# Toujours travailler depuis le dossier du script (chemins relatifs lib/, version.txt...)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR" || exit 1
+
 VERSION_FILE="version.txt"
 CHANGELOG_FILE="CHANGELOG.md"
-# Utilisation du HOME de l'utilisateur actuel
-USER_HOME="$HOME"
+MODULES=(utils docker menu)
 
-# Vérifier plusieurs emplacements possibles pour docker-wireguard
-POSSIBLE_DOCKER_DIRS=(
-    "$USER_HOME/docker-wireguard"
-    "./docker-wireguard"
-    "../docker-wireguard"
-    "$USER_HOME/wireguard-script-manager/docker-wireguard"
-    "docker-wireguard"
-)
-
-DOCKER_WG_DIR=""
-DOCKER_COMPOSE_FILE=""
-
-# Trouver le bon répertoire docker-wireguard
-for dir in "${POSSIBLE_DOCKER_DIRS[@]}"; do
-    if [[ -d "$dir" && -f "$dir/docker-compose.yml" ]]; then
-        DOCKER_WG_DIR="$dir"
-        DOCKER_COMPOSE_FILE="$DOCKER_WG_DIR/docker-compose.yml"
-        echo "✓ Répertoire docker-wireguard trouvé : $DOCKER_WG_DIR"
-        break
-    fi
-done
-
-# Si aucun répertoire trouvé, utiliser le chemin par défaut
-if [[ -z "$DOCKER_WG_DIR" ]]; then
-    DOCKER_WG_DIR="$USER_HOME/docker-wireguard"
-    DOCKER_COMPOSE_FILE="$DOCKER_WG_DIR/docker-compose.yml"
-    echo "✗ Aucun répertoire docker-wireguard trouvé, utilisation du chemin par défaut : $DOCKER_WG_DIR"
+# Détection du bon HOME utilisateur même en sudo/root
+if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+else
+    USER_HOME="$HOME"
 fi
 
+# Chemins principaux (source unique de vérité pour tous les modules)
+DOCKER_WG_DIR="$USER_HOME/docker-wireguard"
+DOCKER_COMPOSE_FILE="$DOCKER_WG_DIR/docker-compose.yml"
 WG_CONF_DIR="$DOCKER_WG_DIR/config"
 
-export GITHUB_USER
-export GITHUB_REPO
-export BRANCH
+export GITHUB_USER GITHUB_REPO BRANCH
 
 # Version par défaut pour fallback
 readonly DEFAULT_VERSION="0.31.0"
@@ -54,183 +38,113 @@ readonly DEFAULT_VERSION="0.31.0"
 #   FONCTIONS UTILITAIRES    #
 ##############################
 
-# Fonction pour mettre à jour les modules depuis GitHub
-update_modules_from_github() {
-    echo "🔄 Mise à jour des modules depuis GitHub..."
-    for mod in utils docker menu ; do
-        echo "Mise à jour de lib/$mod.sh depuis GitHub ($BRANCH)..."
-        if curl -fsSL --connect-timeout 10 --max-time 20 -o "lib/$mod.sh" "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/lib/$mod.sh" 2>/dev/null; then
-            chmod +x "lib/$mod.sh"
-            echo "✅ Module lib/$mod.sh mis à jour avec succès"
-        else
-            echo "⚠️  Échec de la mise à jour de lib/$mod.sh"
-            if [[ ! -f "lib/$mod.sh" ]]; then
-                echo "❌ Module manquant et impossible à télécharger - Arrêt du script"
-                echo "💡 Vérifiez votre connexion réseau et réessayez"
-                exit 1
-            else
-                echo "📱 Utilisation de la version locale existante de lib/$mod.sh"
-            fi
+# Téléchargement d'une URL vers la sortie standard (curl, sinon wget)
+fetch_url() {
+    local url="$1"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 5 --max-time 30 "$url" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- --timeout=10 --tries=1 "$url" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# Retourne 0 si $1 > $2 (format X.Y.Z, préfixe 'v' toléré)
+version_gt() {
+    local v1="${1#v}" v2="${2#v}"
+    [[ "$v1" == "$v2" ]] && return 1
+    [[ "$(printf '%s\n%s' "$v1" "$v2" | sort -V | tail -n1)" == "$v1" ]]
+}
+
+# Télécharge des fichiers depuis le tag v<version>, vérifie leur SHA256
+# avec le fichier SHA256SUMS du même tag, puis les installe d'un seul coup.
+# Rien n'est modifié localement si un téléchargement ou une vérification échoue.
+secure_release_download() {
+    local version="${1#v}"
+    shift
+    local base="$RAW_BASE_URL/v$version"
+    local tmp
+    tmp="$(mktemp -d)" || return 1
+
+    if ! fetch_url "$base/SHA256SUMS" > "$tmp/SHA256SUMS" || [[ ! -s "$tmp/SHA256SUMS" ]]; then
+        echo "❌ SHA256SUMS introuvable pour v$version - mise à jour refusée"
+        rm -rf "$tmp"
+        return 1
+    fi
+
+    local f expected actual
+    for f in "$@"; do
+        mkdir -p "$tmp/files/$(dirname "$f")"
+        if ! fetch_url "$base/$f" > "$tmp/files/$f"; then
+            echo "❌ Échec du téléchargement de $f"
+            rm -rf "$tmp"
+            return 1
+        fi
+        expected="$(awk -v p="$f" '{n = $2; sub(/^[*]/, "", n)} n == p {print $1}' "$tmp/SHA256SUMS")"
+        actual="$(sha256sum "$tmp/files/$f" | cut -d' ' -f1)"
+        if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+            echo "❌ Somme de contrôle invalide pour $f - mise à jour refusée"
+            rm -rf "$tmp"
+            return 1
         fi
     done
+
+    for f in "$@"; do
+        mkdir -p "$(dirname "$f")"
+        [[ "$f" == *.sh ]] && chmod +x "$tmp/files/$f"
+        mv -f "$tmp/files/$f" "$f"
+    done
+    rm -rf "$tmp"
+    return 0
 }
 
 # Fonction pour récupérer ou créer le fichier version.txt
 get_or_create_version() {
-    if [[ ! -f "$VERSION_FILE" ]]; then
-        echo "📥 Fichier version.txt manquant, récupération depuis GitHub..."
-        
-        # Try with curl first
-        REMOTE_VERSION=""
-        if command -v curl >/dev/null 2>&1; then
-            REMOTE_VERSION=$(curl -fsSL --connect-timeout 3 --max-time 10 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/version.txt" 2>/dev/null | head -n1 | tr -d '\n\r ' || echo "")
-        fi
-        
-        # Fallback with wget
-        if [[ -z "$REMOTE_VERSION" ]] && command -v wget >/dev/null 2>&1; then
-            REMOTE_VERSION=$(wget -qO- --timeout=5 --tries=1 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/version.txt" 2>/dev/null | head -n1 | tr -d '\n\r ' || echo "")
-        fi
-        
-        if [[ -n "$REMOTE_VERSION" ]]; then
-            echo "$REMOTE_VERSION" > "$VERSION_FILE"
-            echo "✓ Fichier version.txt créé avec la version : $REMOTE_VERSION"
-            echo "$REMOTE_VERSION"
-            return
-        fi
-        
-        # Si échec, créer avec la version par défaut
-        echo "$DEFAULT_VERSION" > "$VERSION_FILE"
-        echo "⚠️  Impossible de récupérer la version depuis GitHub, utilisation de la version par défaut : $DEFAULT_VERSION"
-        echo "$DEFAULT_VERSION"
-    else
-        VERSION_FROM_FILE=$(cat "$VERSION_FILE" 2>/dev/null | head -n1 | tr -d '\n\r ')
-        if [[ -n "$VERSION_FROM_FILE" ]]; then
-            echo "$VERSION_FROM_FILE"
-        else
-            echo "$DEFAULT_VERSION" > "$VERSION_FILE"
-            echo "⚠️  Fichier version.txt vide, recréation avec version par défaut : $DEFAULT_VERSION"
-            echo "$DEFAULT_VERSION"
-        fi
+    local version=""
+    [[ -f "$VERSION_FILE" ]] && version="$(head -n1 "$VERSION_FILE" 2>/dev/null | tr -d '\n\r ')"
+    if [[ -z "$version" ]]; then
+        version="$(fetch_url "$RAW_BASE_URL/$BRANCH/version.txt" | head -n1 | tr -d '\n\r ')"
+        [[ -z "$version" ]] && version="$DEFAULT_VERSION"
+        echo "$version" > "$VERSION_FILE"
     fi
+    echo "$version"
 }
 
-# Fonction pour récupérer le fichier CHANGELOG.md
-get_or_create_changelog() {
-    if [[ ! -f "$CHANGELOG_FILE" ]]; then
-        echo "📥 Fichier CHANGELOG.md manquant, récupération depuis GitHub..."
-        if curl -fsSL --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/CHANGELOG.md" -o "$CHANGELOG_FILE" 2>/dev/null; then
-            if [[ -f "$CHANGELOG_FILE" && -s "$CHANGELOG_FILE" ]]; then
-                echo "✓ Fichier CHANGELOG.md récupéré avec succès depuis GitHub"
-                return 0
-            fi
-        fi
-        # Si échec, ne pas créer de fichier
-        echo "⚠️  Changelog non disponible (impossible de récupérer depuis GitHub)"
-        return 1
-    else
-        echo "✓ Fichier CHANGELOG.md déjà présent"
-        return 0
-    fi
-}
-
-# Détection de la version du script
-SCRIPT_VERSION=$(get_or_create_version)
-
-# Récupération ou création du changelog
-get_or_create_changelog
-
+SCRIPT_VERSION="$(get_or_create_version)"
 echo "Version du script : $SCRIPT_VERSION"
 
 ##############################
 #   MISE À JOUR AUTOMATIQUE  #
 ##############################
 
-# Fonction de comparaison de versions (format: X.Y.Z)
-compare_versions() {
-    local version1="$1"
-    local version2="$2"
-    
-    # Normaliser les versions (enlever les préfixes 'v' éventuels)
-    version1="${version1#v}"
-    version2="${version2#v}"
-    
-    # Comparer les versions
-    printf '%s\n%s' "$version1" "$version2" | sort -V | head -n1
-}
-
-# Fonction de mise à jour automatique
 auto_update_on_startup() {
     echo "🔄 Vérification des mises à jour..."
-    
-    # Vérifier la version du script sur GitHub avec gestion d'erreur robuste
-    LATEST_SCRIPT_VERSION=""
-    
-    # First attempt: Primary URL with short timeout
-    if command -v curl >/dev/null 2>&1; then
-        LATEST_SCRIPT_VERSION=$(curl -fsSL --connect-timeout 3 --max-time 10 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/version.txt" 2>/dev/null | head -n1 | tr -d '\n\r ' || echo "")
+    local latest
+    latest="$(fetch_url "$RAW_BASE_URL/$BRANCH/version.txt" | head -n1 | tr -d '\n\r ')"
+
+    if [[ -z "$latest" ]]; then
+        echo "⚠️  Impossible de vérifier la version en ligne - poursuite avec la version locale : $SCRIPT_VERSION"
+        return
     fi
-    
-    # Fallback: Try with wget if curl failed
-    if [[ -z "$LATEST_SCRIPT_VERSION" ]] && command -v wget >/dev/null 2>&1; then
-        LATEST_SCRIPT_VERSION=$(wget -qO- --timeout=5 --tries=1 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/version.txt" 2>/dev/null | head -n1 | tr -d '\n\r ' || echo "")
+
+    if ! version_gt "$latest" "$SCRIPT_VERSION"; then
+        echo "✅ Script à jour (version $SCRIPT_VERSION)"
+        return
     fi
-    
-    if [[ -n "$LATEST_SCRIPT_VERSION" ]]; then
-        # Comparer les versions - ne mettre à jour que si la version distante est plus récente
-        if [[ "$LATEST_SCRIPT_VERSION" != "$SCRIPT_VERSION" ]]; then
-            OLDEST_VERSION=$(compare_versions "$SCRIPT_VERSION" "$LATEST_SCRIPT_VERSION")
-            if [[ "$OLDEST_VERSION" == "$SCRIPT_VERSION" ]]; then
-                echo "🆕 Nouvelle version du script disponible : $LATEST_SCRIPT_VERSION (actuelle : $SCRIPT_VERSION)"
-                echo "📥 Mise à jour automatique en cours..."
-                
-                # Sauvegarder le script actuel
-                cp "$0" "${0}.backup.$(date +%Y%m%d_%H%M%S)" 2>/dev/null
-                
-                # Télécharger la nouvelle version
-                if curl -fsSL --connect-timeout 10 --max-time 30 -o "$0.tmp" "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/config_wg.sh" 2>/dev/null; then
-                    chmod +x "$0.tmp"
-                    mv "$0.tmp" "$0"
-                    
-                    # Mettre à jour le fichier version.txt
-                    echo "$LATEST_SCRIPT_VERSION" > "$VERSION_FILE"
-                    
-                    # Mettre à jour le changelog
-                    echo "📥 Mise à jour du changelog..."
-                    if curl -fsSL --connect-timeout 10 --max-time 20 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/CHANGELOG.md" -o "$CHANGELOG_FILE.tmp" 2>/dev/null; then
-                        if [[ -f "$CHANGELOG_FILE.tmp" && -s "$CHANGELOG_FILE.tmp" ]]; then
-                            mv "$CHANGELOG_FILE.tmp" "$CHANGELOG_FILE"
-                            echo "✅ Changelog mis à jour"
-                        else
-                            rm -f "$CHANGELOG_FILE.tmp" 2>/dev/null
-                            echo "⚠️  Changelog inchangé (fichier vide ou invalide)"
-                        fi
-                    else
-                        echo "⚠️  Impossible de mettre à jour le changelog"
-                    fi
-                    
-                    # Mettre à jour les modules aussi
-                    echo "🔄 Mise à jour des modules suite à la nouvelle version..."
-                    update_modules_from_github
-                    
-                    echo "✅ Script mis à jour vers la version $LATEST_SCRIPT_VERSION"
-                    echo "🔄 Redémarrage du script avec la nouvelle version..."
-                    
-                    # Relancer le script avec la nouvelle version
-                    exec bash "$0" "$@"
-                else
-                    echo "⚠️  Échec du téléchargement de la mise à jour - Continuons avec la version actuelle"
-                    rm -f "$0.tmp" 2>/dev/null
-                    echo "📱 Poursuite avec la version locale : $SCRIPT_VERSION"
-                fi
-            else
-                echo "✅ Script à jour (version locale $SCRIPT_VERSION >= version distante $LATEST_SCRIPT_VERSION)"
-            fi
-        else
-            echo "✅ Script à jour (version $SCRIPT_VERSION)"
-        fi
+
+    echo "🆕 Nouvelle version du script disponible : $latest (actuelle : $SCRIPT_VERSION)"
+    cp "config_wg.sh" "config_wg.sh.backup.$(date +%Y%m%d_%H%M%S)" 2>/dev/null
+
+    local files=(config_wg.sh "$CHANGELOG_FILE" "$VERSION_FILE")
+    local mod
+    for mod in "${MODULES[@]}"; do files+=("lib/$mod.sh"); done
+
+    if secure_release_download "$latest" "${files[@]}"; then
+        echo "✅ Script mis à jour vers la version $latest - redémarrage..."
+        exec bash "$SCRIPT_DIR/config_wg.sh" "$@"
     else
-        echo "⚠️  Impossible de vérifier la version en ligne - Connexion réseau ou serveur indisponible"
-        echo "📱 Continuons avec la version locale : $SCRIPT_VERSION"
+        echo "📱 Poursuite avec la version locale : $SCRIPT_VERSION"
     fi
 }
 
@@ -243,112 +157,65 @@ fi
 #   AUTO-BOOTSTRAP MODULES   #
 ##############################
 
-# Création des dossiers nécessaires
-for dir in lib; do
-    if [[ ! -d "$dir" ]]; then
-        mkdir -p "$dir"
-        echo "Dossier créé : $dir/"
-    fi
-    if [[ ! -w "$dir" || ! -r "$dir" ]]; then
-        echo "Erreur : le dossier '$dir/' n'est pas accessible en lecture/écriture."
-        exit 1
-    fi
-done
-
-# Vérifier si les modules existent, sinon les télécharger une première fois
-MODULES_MISSING=false
-for mod in utils docker menu ; do
-    if [[ ! -f "lib/$mod.sh" ]]; then
-        echo "⚠️  Module lib/$mod.sh manquant"
-        MODULES_MISSING=true
-    fi
-done
-
-# Si des modules manquent, les télécharger
-if [[ "$MODULES_MISSING" == "true" ]]; then
-    echo "📥 Téléchargement des modules manquants..."
-    update_modules_from_github
+mkdir -p lib
+if [[ ! -w lib || ! -r lib ]]; then
+    echo "Erreur : le dossier 'lib/' n'est pas accessible en lecture/écriture."
+    exit 1
 fi
 
-# Chargement des modules
-echo "Chargement des modules..."
-for f in lib/*.sh; do
-    if [[ -f "$f" ]]; then
-        echo "Chargement de $f"
-        source "$f"
-    else
-        echo "Erreur : Module $f introuvable après téléchargement"
-        exit 1
-    fi
+# Télécharger les fichiers manquants depuis le tag de la version locale
+missing=()
+for mod in "${MODULES[@]}"; do
+    [[ -f "lib/$mod.sh" ]] || missing+=("lib/$mod.sh")
 done
-echo "✓ Tous les modules sont chargés"
+[[ -f "$CHANGELOG_FILE" ]] || missing+=("$CHANGELOG_FILE")
+if [[ ${#missing[@]} -gt 0 ]]; then
+    echo "📥 Téléchargement des fichiers manquants : ${missing[*]}"
+    if ! secure_release_download "$SCRIPT_VERSION" "${missing[@]}"; then
+        for f in "${missing[@]}"; do
+            if [[ "$f" == lib/* ]]; then
+                echo "❌ Module manquant et impossible à télécharger - arrêt du script"
+                exit 1
+            fi
+        done
+    fi
+fi
+
+# Chargement des modules dans un ordre explicite (utils en premier)
+for mod in "${MODULES[@]}"; do
+    # shellcheck source=/dev/null
+    source "lib/$mod.sh"
+done
 
 ##############################
 #   INITIALISATION DE LA CONF
 ##############################
 
-# Détermination de la version WG-Easy (logique simplifiée)
+# Détermination de la version WG-Easy
 WG_EASY_VERSION_DEFAULT="15.1.0"
 WG_EASY_VERSION=""
 
-echo "🔍 Détermination de la version WG-Easy..."
-
-# 1. Si docker-compose.yml existe, utiliser sa version (PRIORITÉ)
 if [[ -f "$DOCKER_COMPOSE_FILE" ]]; then
-    WG_EASY_VERSION=$(grep -o 'ghcr.io/wg-easy/wg-easy:[^[:space:]]*' "$DOCKER_COMPOSE_FILE" 2>/dev/null | cut -d: -f3 | head -n1)
-    if [[ -n "$WG_EASY_VERSION" ]]; then
-        echo "✓ Version depuis docker-compose.yml : $WG_EASY_VERSION"
-    fi
+    WG_EASY_VERSION="$(grep -o 'ghcr.io/wg-easy/wg-easy:[^[:space:]]*' "$DOCKER_COMPOSE_FILE" 2>/dev/null | cut -d: -f3 | head -n1)"
 fi
-
-# 2. Si pas de version docker-compose, utiliser le fichier local WG_EASY_VERSION
 if [[ -z "$WG_EASY_VERSION" && -f "WG_EASY_VERSION" ]]; then
-    WG_EASY_VERSION=$(cat "WG_EASY_VERSION" 2>/dev/null | head -n1 | tr -d '\n\r ')
-    if [[ -n "$WG_EASY_VERSION" ]]; then
-        echo "✓ Version depuis fichier local WG_EASY_VERSION : $WG_EASY_VERSION"
-    fi
+    WG_EASY_VERSION="$(head -n1 "WG_EASY_VERSION" 2>/dev/null | tr -d '\n\r ')"
 fi
+WG_EASY_VERSION="${WG_EASY_VERSION:-$WG_EASY_VERSION_DEFAULT}"
 
-# 3. Si toujours vide, récupérer depuis GitHub
-if [[ -z "$WG_EASY_VERSION" ]]; then
-    WG_EASY_VERSION=$(curl -fsSL --connect-timeout 5 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/WG_EASY_VERSION" 2>/dev/null | head -n1 | tr -d '\n\r')
-    if [[ -n "$WG_EASY_VERSION" ]]; then
-        echo "✓ Version depuis GitHub : $WG_EASY_VERSION"
-        # Sauvegarder dans fichier local
-        echo "$WG_EASY_VERSION" > "WG_EASY_VERSION"
-    fi
-fi
-
-# 4. Fallback sur version par défaut
-if [[ -z "$WG_EASY_VERSION" ]]; then
-    WG_EASY_VERSION="$WG_EASY_VERSION_DEFAULT"
-    echo "✗ Utilisation version par défaut : $WG_EASY_VERSION"
-    echo "$WG_EASY_VERSION" > "WG_EASY_VERSION"
-fi
-
-# Vérification des mises à jour WG-Easy disponibles
-echo "� Vérification des mises à jour WG-Easy..."
-WG_EASY_LATEST=$(curl -fsSL --connect-timeout 5 "https://raw.githubusercontent.com/$GITHUB_USER/$GITHUB_REPO/$BRANCH/WG_EASY_VERSION" 2>/dev/null | head -n1 | tr -d '\n\r')
-
-if [[ -n "$WG_EASY_LATEST" && "$WG_EASY_LATEST" != "$WG_EASY_VERSION" ]]; then
+# Information uniquement : la mise à jour du container se fait depuis le menu, avec confirmation
+WG_EASY_LATEST="$(fetch_url "$RAW_BASE_URL/$BRANCH/WG_EASY_VERSION" | head -n1 | tr -d '\n\r ')"
+if [[ -n "$WG_EASY_LATEST" ]] && version_gt "$WG_EASY_LATEST" "$WG_EASY_VERSION"; then
     echo "🆕 Nouvelle version WG-Easy disponible : $WG_EASY_LATEST (actuelle : $WG_EASY_VERSION)"
-    if [[ -f "$DOCKER_COMPOSE_FILE" ]]; then
-        echo "📥 Mise à jour automatique du docker-compose.yml..."
-        cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak.$(date +%Y%m%d_%H%M%S)"
-        sed -i "s|image: ghcr.io/wg-easy/wg-easy:.*|image: ghcr.io/wg-easy/wg-easy:$WG_EASY_LATEST|" "$DOCKER_COMPOSE_FILE"
-        echo "$WG_EASY_LATEST" > "WG_EASY_VERSION"
-        WG_EASY_VERSION="$WG_EASY_LATEST"
-        echo "✅ Mis à jour vers la version $WG_EASY_LATEST"
-    fi
+    echo "   → Utilisez « Mettre à jour le container » dans le menu."
 else
-    echo "✅ WG-Easy à jour : $WG_EASY_VERSION"
+    echo "✅ WG-Easy : $WG_EASY_VERSION"
 fi
 
 ##############################
 #   LANCEMENT DU SCRIPT      #
 ##############################
 
-# Lancement du menu principal uniquement si le script est exécuté directement
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main_menu
 fi

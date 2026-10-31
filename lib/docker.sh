@@ -3,8 +3,9 @@
 #      CONSTANTES            #
 ##############################
 
-DOCKER_WG_DIR="$HOME/docker-wireguard"
-DOCKER_COMPOSE_FILE="$DOCKER_WG_DIR/docker-compose.yml"
+# Chemins définis par config_wg.sh ; valeurs de repli si le module est chargé seul
+: "${DOCKER_WG_DIR:=$HOME/docker-wireguard}"
+: "${DOCKER_COMPOSE_FILE:=$DOCKER_WG_DIR/docker-compose.yml}"
 
 # Fonction pour vérifier et créer le dossier avec les bonnes permissions
 ensure_docker_dir() {
@@ -41,8 +42,6 @@ if ! ensure_docker_dir; then
     exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
 ##############################
 #   CONFIGURATION PRINCIPALE #
 ##############################
@@ -52,13 +51,12 @@ cancel_config() {
     if [[ "$DOCKER_COMPOSE_CREATED" == "1" && -f "$DOCKER_COMPOSE_FILE" ]]; then
         read -p $'Voulez-vous supprimer le fichier docker-compose.yml créé ? (o/N) : ' CONFIRM_DEL
         if [[ "$CONFIRM_DEL" =~ ^[oO]$ ]]; then
-            rm -rf "$DOCKER_COMPOSE_FILE" ${DOCKER_WG_DIR}/config
+            rm -rf "$DOCKER_COMPOSE_FILE" "${DOCKER_WG_DIR}/config"
             echo -e "\e[1;31mLe fichier docker-compose.yml créé a été supprimé.\e[0m"
         else
             echo -e "\e[1;33mLe fichier docker-compose.yml a été conservé.\e[0m"
         fi
     fi
-    ...
     exit 1
 }
 
@@ -92,7 +90,7 @@ configure_values() {
             return 1
         fi
         
-        mkdir -p ${DOCKER_WG_DIR}/config
+        mkdir -p "${DOCKER_WG_DIR}/config"
         cat <<EOF > "$DOCKER_COMPOSE_FILE"
 volumes:
   etc_wireguard:
@@ -103,7 +101,7 @@ services:
       - PORT=51821
       - INSECURE=true
 
-    image: ghcr.io/wg-easy/wg-easy:15.1.0
+    image: ghcr.io/wg-easy/wg-easy:${WG_EASY_VERSION:-15.1.0}
     container_name: wg-easy
     networks:
       wg:
@@ -144,34 +142,33 @@ EOF
         DOCKER_COMPOSE_CREATED=0
     fi
 
-    # Configuration automatique avec valeurs par défaut sécurisées
-    CURRENT_PORT=$(grep 'PORT=' "$DOCKER_COMPOSE_FILE" | cut -d '=' -f 2)
+    CURRENT_PORT=$(grep -oP 'PORT=\K[0-9]+' "$DOCKER_COMPOSE_FILE" | head -n1)
     msg_info "Port configuré pour l'interface web : $CURRENT_PORT"
-    
-    # Configuration sécurisée automatique (INSECURE=false)
-    sed -i "s#INSECURE=.*#INSECURE=false#" "$DOCKER_COMPOSE_FILE"
-    msg_success "Interface web configurée en mode sécurisé (INSECURE=false)."
-    msg_info "Configuration terminée avec les paramètres par défaut sécurisés."
-    
-    # Demander s'il faut lancer le service (défaut: Non)
+
+    # wg-easy v15 refuse les connexions HTTP quand INSECURE=false :
+    # ce mode n'a de sens que derrière un reverse proxy HTTPS.
+    echo ""
+    msg_info "L'interface web sera-t-elle servie derrière un reverse proxy HTTPS (Caddy, Nginx, Traefik...) ?"
+    read -p $'Reverse proxy HTTPS en place ? (o/N) : ' HAS_HTTPS
+    local scheme="http"
+    if [[ "${HAS_HTTPS,,}" == "o" ]]; then
+        sed -i "s#INSECURE=.*#INSECURE=false#" "$DOCKER_COMPOSE_FILE"
+        msg_success "INSECURE=false : l'interface web n'acceptera que HTTPS (via votre reverse proxy)."
+        scheme="https"
+    else
+        sed -i "s#INSECURE=.*#INSECURE=true#" "$DOCKER_COMPOSE_FILE"
+        msg_warn "INSECURE=true : interface web en HTTP non chiffré."
+        msg_warn "N'exposez pas le port $CURRENT_PORT sur Internet ; limitez-le au réseau local."
+    fi
+
     echo ""
     read -p $'Voulez-vous démarrer le service Wireguard maintenant ? (o/N) : ' START_SERVICE
     if [[ "${START_SERVICE,,}" == "o" ]]; then
         echo -e "\e[34m🚀 Démarrage du service Wireguard...\e[0m"
-        if command -v docker-compose &>/dev/null; then
-            docker-compose -f "$DOCKER_COMPOSE_FILE" up -d
-        elif docker compose version &>/dev/null 2>&1; then
-            docker compose -f "$DOCKER_COMPOSE_FILE" up -d
-        else
-            msg_error "Docker Compose non disponible"
-            return 1
-        fi
-        
-        if [[ $? -eq 0 ]]; then
+        if compose up -d; then
             msg_success "Service Wireguard démarré avec succès !"
-            # Récupérer l'IP de la machine
-            LOCAL_IP=$(hostname -I | awk '{print $1}' 2>/dev/null || ip route get 1 | awk '{print $NF;exit}' 2>/dev/null || echo "localhost")
-            echo -e "\e[36m🌐 Interface web accessible sur : http://$LOCAL_IP:$CURRENT_PORT\e[0m"
+            LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+            echo -e "\e[36m🌐 Interface web : $scheme://${LOCAL_IP:-localhost}:$CURRENT_PORT\e[0m"
         else
             msg_error "Erreur lors du démarrage du service"
         fi
@@ -181,28 +178,39 @@ EOF
 }
 
 update_wireguard_container() {
-    if [[ "$WG_EASY_UPDATE_AVAILABLE" == "1" ]]; then
-        echo -e "\e[35mUne nouvelle version du container Wireguard Easy est disponible : $WG_EASY_VERSION_DISTANT (actuelle : $WG_EASY_VERSION_LOCAL)\e[0m"
-        # Sauvegarde avant toute modification
-        BACKUP_DIR="$HOME/wg-easy-backup-$(date +%Y%m%d-%H%M%S)"
-        mkdir -p "$BACKUP_DIR"
-        cp -r "$DOCKER_WG_DIR" "$BACKUP_DIR/" 2>/dev/null
-        echo -e "\e[32mBackup complet du dossier docker-wireguard et config réalisé dans $BACKUP_DIR\e[0m"
-        # Mise à jour du container
-        sed -i "s|image: ghcr.io/wg-easy/wg-easy:.*|image: ghcr.io/wg-easy/wg-easy:$WG_EASY_VERSION_DISTANT|" "$DOCKER_COMPOSE_FILE"
-        echo -e "\e[32mLe docker-compose.yml a été mis à jour avec la version $WG_EASY_VERSION_DISTANT.\e[0m"
-        echo -e "\e[34mTéléchargement de la nouvelle image Docker...\e[0m"
-        docker pull ghcr.io/wg-easy/wg-easy:$WG_EASY_VERSION_DISTANT
-        echo -e "\e[34mRedémarrage du service Wireguard...\e[0m"
-        docker compose -f "$DOCKER_COMPOSE_FILE" down
-        docker compose -f "$DOCKER_COMPOSE_FILE" pull
-        docker compose -f "$DOCKER_COMPOSE_FILE" up -d
-        echo -e "\e[32mService Wireguard relancé avec la nouvelle version !\e[0m"
-        # Mise à jour du fichier WG_EASY_VERSION local
-        WG_EASY_VERSION_FILE="$SCRIPT_DIR/../WG_EASY_VERSION"
-        echo "$WG_EASY_VERSION_DISTANT" > "$WG_EASY_VERSION_FILE"
-        echo -e "\e[32mLe fichier WG_EASY_VERSION local a été mis à jour avec la version $WG_EASY_VERSION_DISTANT.\e[0m"
+    local local_version distant_version
+    local_version="$(get_wg_easy_local_version)"
+    distant_version="$(get_wg_easy_github_version)"
+
+    if [[ -z "$distant_version" ]]; then
+        msg_error "Impossible de récupérer la dernière version de WG-Easy (réseau ?)."
+        return 1
+    fi
+    if [[ -n "$local_version" ]] && ! version_gt "$distant_version" "$local_version"; then
+        msg_success "Le container est déjà à jour ($local_version)."
+        return 0
+    fi
+
+    echo -e "\e[35mNouvelle version de WG-Easy disponible : $distant_version (actuelle : ${local_version:-inconnue})\e[0m"
+    read -p $'Mettre à jour maintenant ? (o/N) : ' CONFIRM_UPDATE
+    [[ "${CONFIRM_UPDATE,,}" == "o" ]] || { msg_info "Mise à jour annulée."; return 0; }
+
+    # Sauvegarde avant toute modification
+    local backup_dir="${USER_HOME:-$HOME}/wg-easy-backup-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$backup_dir"
+    cp -r "$DOCKER_WG_DIR" "$backup_dir/" 2>/dev/null
+    msg_success "Sauvegarde du dossier docker-wireguard réalisée dans $backup_dir"
+
+    sed -i "s|image: ghcr.io/wg-easy/wg-easy:.*|image: ghcr.io/wg-easy/wg-easy:$distant_version|" "$DOCKER_COMPOSE_FILE"
+    echo -e "\e[34mTéléchargement de la nouvelle image et redémarrage...\e[0m"
+    if compose pull && compose down && compose up -d; then
+        echo "$distant_version" > "$WG_EASY_VERSION_FILE"
+        WG_EASY_UPDATE_AVAILABLE=0
+        msg_success "Service Wireguard relancé avec la version $distant_version !"
     else
-        echo -e "\e[33mAucune mise à jour disponible ou variable non définie.\e[0m"
+        msg_error "Échec de la mise à jour. Restauration du docker-compose.yml..."
+        cp "$backup_dir/$(basename "$DOCKER_WG_DIR")/docker-compose.yml" "$DOCKER_COMPOSE_FILE"
+        compose up -d
+        return 1
     fi
 }

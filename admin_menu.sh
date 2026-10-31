@@ -1,71 +1,80 @@
 #!/bin/bash
-# Fonction de comparaison et mise à jour automatique au lancement
-
-auto_update_if_needed() {
-    local local_version="$(head -n1 version.txt 2>/dev/null | tr -d '\n\r ')"
-    local github_version=""
-    if ping -c 1 -W 1 github.com >/dev/null 2>&1; then
-        github_version="$(curl -fsSL --connect-timeout 5 https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/version.txt | head -n1 | tr -d '\n\r ')"
-        if [ -n "$github_version" ] && [ "$github_version" != "$local_version" ]; then
-            echo -e "\033[1;33mMise à jour disponible : $local_version → $github_version\033[0m"
-            # Téléchargement du script principal
-            curl -fsSL "https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/admin_menu.sh" -o "$(dirname "$0")/admin_menu.sh"
-            # Synchronisation complète du dossier lib_admin
-            local lib_admin_files=(ssh.sh user_management.sh power.sh user.sh network.sh maintenance.sh docker.sh utils.sh)
-            local lib_admin_dir="$(dirname "$0")/lib_admin"
-            mkdir -p "$lib_admin_dir"
-            for f in "${lib_admin_files[@]}"; do
-                curl -fsSL "https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main/lib_admin/$f" -o "$lib_admin_dir/$f"
-            done
-            # Mise à jour du fichier version.txt à la fin
-            echo "$github_version" > "version.txt"
-            echo -e "\033[1;32mMise à jour effectuée. Redémarrage du script...\033[0m"
-            exec bash "$0" "$@"
-        fi
-    else
-        echo -e "\033[1;33mConnexion Internet indisponible : étape de mise à jour ignorée.\033[0m"
-    fi
-}
-
-# Appel de la fonction de mise à jour automatique au lancement
-auto_update_if_needed "$@"
-# Sourcing de tous les modules
-source "$(dirname "$0")/lib_admin/ssh.sh"
-source "$(dirname "$0")/lib_admin/user_management.sh"
-source "$(dirname "$0")/lib_admin/power.sh"
-source "$(dirname "$0")/lib_admin/user.sh"
-source "$(dirname "$0")/lib_admin/network.sh"
-source "$(dirname "$0")/lib_admin/maintenance.sh"
-source "$(dirname "$0")/lib_admin/docker.sh"
-source "$(dirname "$0")/lib_admin/utils.sh"
-# Fonction de mise à jour automatique du script principal
-
-# Gestion unifiée des paquets (APT)
-set -euo pipefail
-execute_package_cmd() {
-    local action="$1"
-    shift
-    case "$action" in
-        "update") apt update ;;
-        "upgrade") apt upgrade -y "$@" ;;
-        "clean") apt autoclean && apt autoremove -y ;;
-        "security") apt upgrade -y --security ;;
-        "check") apt list --upgradable 2>/dev/null | grep -c upgradable || echo "0" ;;
-        *) echo -e "${COLORS[RED]}✗ Ce script nécessite APT (Debian uniquement)${COLORS[NC]}"; return 1 ;;
-    esac
-}
 # Advanced Technical Administration Menu for Wireguard Environment
-
 # Author: Tarek.E
 # Project: Wireguard Easy Script
 # Repository: https://github.com/tarekounet/Wireguard-easy-script
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR" || exit 1
+
+RAW_BASE_URL="https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script"
+LIB_ADMIN_FILES=(utils.sh ssh.sh user_management.sh power.sh user.sh network.sh maintenance.sh docker.sh)
+
+# Retourne 0 si $1 > $2 (format X.Y.Z)
+version_gt() {
+    [[ "$1" == "$2" ]] && return 1
+    [[ "$(printf '%s\n%s' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
+}
+
+# Télécharge les fichiers depuis le tag v<version>, vérifie leur SHA256 avec
+# SHA256SUMS du même tag, puis les installe tous ensemble (rien n'est modifié en cas d'échec).
+secure_release_download() {
+    local version="$1"
+    shift
+    local base="$RAW_BASE_URL/v$version"
+    local tmp f expected
+    tmp="$(mktemp -d)" || return 1
+
+    if ! curl -fsSL --connect-timeout 5 --max-time 30 "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"; then
+        echo -e "\e[1;31mSHA256SUMS introuvable pour v$version : mise à jour refusée.\e[0m"
+        rm -rf "$tmp"; return 1
+    fi
+    for f in "$@"; do
+        mkdir -p "$tmp/files/$(dirname "$f")"
+        expected="$(awk -v p="$f" '{n = $2; sub(/^[*]/, "", n)} n == p {print $1}' "$tmp/SHA256SUMS")"
+        if ! curl -fsSL --connect-timeout 5 --max-time 30 "$base/$f" -o "$tmp/files/$f" \
+            || [[ -z "$expected" || "$expected" != "$(sha256sum "$tmp/files/$f" | cut -d' ' -f1)" ]]; then
+            echo -e "\e[1;31mTéléchargement ou somme de contrôle invalide pour $f : mise à jour refusée.\e[0m"
+            rm -rf "$tmp"; return 1
+        fi
+    done
+    for f in "$@"; do
+        mkdir -p "$(dirname "$f")"
+        [[ "$f" == *.sh ]] && chmod +x "$tmp/files/$f"
+        mv -f "$tmp/files/$f" "$f"
+    done
+    rm -rf "$tmp"
+}
+
+auto_update_if_needed() {
+    local local_version github_version f
+    local_version="$(head -n1 version.txt 2>/dev/null | tr -d '\n\r ')"
+    github_version="$(curl -fsSL --connect-timeout 5 --max-time 10 "$RAW_BASE_URL/main/version.txt" 2>/dev/null | head -n1 | tr -d '\n\r ')"
+
+    if [[ -z "$github_version" ]]; then
+        echo -e "\e[1;33mConnexion Internet indisponible : étape de mise à jour ignorée.\e[0m"
+        return
+    fi
+    version_gt "$github_version" "$local_version" || return 0
+
+    echo -e "\e[1;33mMise à jour disponible : $local_version → $github_version\e[0m"
+    local files=(admin_menu.sh version.txt)
+    for f in "${LIB_ADMIN_FILES[@]}"; do files+=("lib_admin/$f"); done
+    if secure_release_download "$github_version" "${files[@]}"; then
+        echo -e "\e[1;32mMise à jour effectuée. Redémarrage du script...\e[0m"
+        exec bash "$SCRIPT_DIR/admin_menu.sh" "$@"
+    fi
+}
+
+auto_update_if_needed "$@"
+
+# Chargement des modules (utils en premier : couleurs et fonctions communes)
+for f in "${LIB_ADMIN_FILES[@]}"; do
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/lib_admin/$f"
+done
+
 set -euo pipefail
-
-
-
-
-
 
 # ═══════════════════════════════════════════════════════════════
 echo -e "\e[1;33mVérification des prérequis système...\e[0m"
@@ -148,14 +157,13 @@ technical_admin_menu() {
                         exit 0
                         ;;
                     2)
-                        if [[ -n "${SSH_CLIENT:-}" || -n "${SSH_TTY:-}" || -n "${SSH_CONNECTION:-}" ]]; then
-                            echo -e "\e[1;32mFermeture de la session SSH...\e[0m"
-                            sleep 1
-                            kill -9 $PPID
-                        else
-                            echo -e "\e[1;32mFermeture de la session locale...\e[0m"
-                            kill -9 $PPID
+                        # Termine proprement la session de connexion (et non le seul processus parent,
+                        # qui peut être sudo, tmux ou un autre script)
+                        echo -e "\e[1;32mFermeture de la session...\e[0m"
+                        if ! { [[ -n "${XDG_SESSION_ID:-}" ]] && loginctl terminate-session "$XDG_SESSION_ID" 2>/dev/null; }; then
+                            kill -HUP "$(ps -o sid= -p $$ | tr -d ' ')"
                         fi
+                        exit 0
                         ;;
                     0)
                         echo -e "\e[1;32mRetour au menu principal...\e[0m"
@@ -166,7 +174,7 @@ technical_admin_menu() {
                         ;;
                 esac
                 ;;
-            *) echo -e "\e[1;31mChoix invalide. Veuillez saisir un numéro entre 0 et 10.\e[0m" ;;
+            *) echo -e "\e[1;31mChoix invalide. Veuillez saisir un numéro entre 0 et 8.\e[0m" ;;
         esac
 
     done

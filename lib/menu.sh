@@ -3,24 +3,13 @@
 #         VARIABLES          #
 ##############################
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$SCRIPT_DIR/lib/utils.sh"
 
-# Détection du bon HOME utilisateur même en sudo/root
-if [[ $EUID -eq 0 && -n "$SUDO_USER" ]]; then
-    USER_HOME="$(getent passwd $SUDO_USER | cut -d: -f6)"
-else
-    USER_HOME="$HOME"
-fi
-
-# Chemins principaux
-DOCKER_WG_DIR="$USER_HOME/docker-wireguard"
-DOCKER_COMPOSE_FILE="$DOCKER_WG_DIR/docker-compose.yml"
-WG_CONF_DIR="$DOCKER_WG_DIR/config"
+# DOCKER_WG_DIR, DOCKER_COMPOSE_FILE et WG_CONF_DIR sont définis par config_wg.sh
 VERSION_FILE="$SCRIPT_DIR/version.txt"
 WG_EASY_VERSION_FILE="$SCRIPT_DIR/WG_EASY_VERSION"
 
 # URLs GitHub
-GITHUB_BASE_URL="https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script/main"
+GITHUB_BASE_URL="${RAW_BASE_URL:-https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script}/${BRANCH:-main}"
 VERSION_URL="$GITHUB_BASE_URL/version.txt"
 WG_EASY_VERSION_URL="$GITHUB_BASE_URL/WG_EASY_VERSION"
 
@@ -50,29 +39,12 @@ get_wg_easy_github_version() {
 
 get_wg_easy_local_version() {
     local version=""
-    
-    # Priorité 1: Version depuis le container en cours d'exécution
-    if docker ps --format '{{.Names}}: {{.Image}}' 2>/dev/null | grep -q "wg-easy"; then
-        version=$(docker ps --format '{{.Names}}: {{.Image}}' 2>/dev/null | grep "wg-easy" | sed 's/.*ghcr.io\/wg-easy\/wg-easy://' | head -n1)
-    fi
-    
-    # Priorité 2: Version depuis le container arrêté
-    if [[ -z "$version" ]] && docker ps -a --format '{{.Names}}: {{.Image}}' 2>/dev/null | grep -q "wg-easy"; then
-        version=$(docker ps -a --format '{{.Names}}: {{.Image}}' 2>/dev/null | grep "wg-easy" | sed 's/.*ghcr.io\/wg-easy\/wg-easy://' | head -n1)
-    fi
-    
-    # Priorité 3: Version depuis docker-compose.yml
+    # Priorité : container (en cours ou arrêté), puis docker-compose.yml
+    version="$(docker inspect -f '{{.Config.Image}}' wg-easy 2>/dev/null | sed -n 's#.*ghcr.io/wg-easy/wg-easy:##p')"
     if [[ -z "$version" && -f "$DOCKER_COMPOSE_FILE" ]]; then
-        version=$(grep "ghcr.io/wg-easy/wg-easy:" "$DOCKER_COMPOSE_FILE" 2>/dev/null | sed 's/.*ghcr.io\/wg-easy\/wg-easy://' | head -n1)
+        version="$(sed -n 's#.*ghcr.io/wg-easy/wg-easy:\([^[:space:]]*\).*#\1#p' "$DOCKER_COMPOSE_FILE" | head -n1)"
     fi
-    
     echo "$version"
-}
-
-# Comparaison de versions
-version_gt() {
-    [ "$1" = "$2" ] && return 1
-    [ "$(printf '%s\n%s' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
 }
 
 # Affichage des informations de version
@@ -81,18 +53,11 @@ display_container_info() {
     local wg_easy_distant="$(get_wg_easy_github_version)"
     local wg_easy_local="$(get_wg_easy_local_version)"
     
-    # Sauvegarder la version GitHub
-    [[ -n "$wg_easy_distant" ]] && echo "$wg_easy_distant" > "$WG_EASY_VERSION_FILE"
-    
     # Vérifier d'abord si le conteneur existe
-    if ! docker ps -a --format '{{.Names}}' | grep -qw wg-easy 2>/dev/null; then
-        container_status=""
-    else
-        container_status=$(docker inspect -f '{{.State.Status}}' wg-easy 2>/dev/null)
-    fi
+    container_status="$(docker inspect -f '{{.State.Status}}' wg-easy 2>/dev/null)"
     
     # Debug: afficher l'état détecté seulement si DEBUG est activé
-    [[ -n "$DEBUG" ]] && echo "DEBUG: container_status='$container_status'"
+    [[ -n "${DEBUG:-}" ]] && echo "DEBUG: container_status='$container_status'"
     
     if [[ -f "$DOCKER_COMPOSE_FILE" ]]; then
         echo -e "\e[48;5;235m\e[97m           📊 ÉTAT DU SERVICE WIREGUARD           \e[0m"
@@ -147,7 +112,7 @@ display_container_info() {
         esac
         
         # Affichage version WireGuard Easy Container
-        if [[ -n "$wg_easy_distant" && -n "$wg_easy_local" && "$wg_easy_local" != "$wg_easy_distant" ]]; then
+        if [[ -n "$wg_easy_distant" && -n "$wg_easy_local" ]] && version_gt "$wg_easy_distant" "$wg_easy_local"; then
             echo -e "    \e[90m🐳 Container :\e[0m \e[1;36m$wg_easy_local\e[0m"
             echo -e "    \e[1;43m\e[30m ⚡ NOUVEAU \e[0m \e[1;33mVersion $wg_easy_distant disponible\e[0m"
             WG_EASY_UPDATE_AVAILABLE=1
@@ -344,8 +309,7 @@ handle_user_choice() {
     if [[ "$CHOICE" == "0" ]]; then
         clear
         echo -e "\e[1;32mAu revoir ! 👋\e[0m"
-        echo -e "\e[1;33mFermeture du script...\e[0m"
-        kill -9 $PPID
+        exit 0
     elif [[ "$CHOICE" =~ ^[1-9][0-9]*$ && "$CHOICE" -le "${#MENU_ACTIONS[@]}" ]]; then
         local action="${MENU_ACTIONS[$((CHOICE-1))]}"
         execute_action "$action" skip_pause
@@ -382,7 +346,6 @@ execute_action() {
 
 main_menu() {
     while true; do
-        detect_new_wg_easy_version
         clear
         show_logo_ascii
         
@@ -429,10 +392,4 @@ show_changelog() {
     else
         echo -e "\e[1;31m❌ Fichier CHANGELOG.md non trouvé\e[0m"
     fi
-}
-
-# Détection de nouvelle version WG-Easy (fonction vide pour compatibilité)
-detect_new_wg_easy_version() {
-    # Cette fonction est maintenant intégrée dans la logique de display_container_info
-    return 0
 }

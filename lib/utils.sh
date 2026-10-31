@@ -9,42 +9,9 @@ log_error() {
     echo -e "\e[1;31m[ERREUR]\e[0m $message" >&2
 }
 
-###############################
-#       CENTRAGE BLOCK        # 
-###############################
-
-center_block() {
-    local content=("$@")
-    local cols rows
-    read -r cols rows <<< "$(get_screen_size)"
-
-    # Calcul du nombre de lignes et de la largeur max
-    local max_width=0
-    for line in "${content[@]}"; do
-        [[ ${#line} -gt $max_width ]] && max_width=${#line}
-    done
-    local block_height=${#content[@]}
-
-    # Calcul du décalage
-    local pad_top=$(( (rows - block_height) / 2 ))
-    local pad_left=$(( (cols - max_width) / 2 ))
-
-    # Affichage du bloc centré
-    for ((i=0; i<pad_top; i++)); do echo ""; done
-    for line in "${content[@]}"; do
-        printf "%*s%s\n" $pad_left "" "$line"
-    done
-}
-
 ##############################
 #         LOGO ASCII         #
 ##############################
-
-function get_screen_size() {
-    cols=$(tput cols)
-    rows=$(tput lines)
-    echo "$cols $rows"
-}
 
 show_logo_ascii() {
     local ascii_art="
@@ -107,24 +74,36 @@ validate_ip() {
 #    DOCKER_fonction    #
 #########################
 
-start_wireguard () {
-    if ! docker compose -f "$DOCKER_COMPOSE_FILE" up -d; then
-        echo -e "\e[1;31mÉchec du démarrage de Wireguard.\e[0m"
+# Docker Compose v2 (plugin) ou v1 (docker-compose), sur le fichier du projet
+compose() {
+    if docker compose version &>/dev/null; then
+        docker compose -f "$DOCKER_COMPOSE_FILE" "$@"
+    elif command -v docker-compose &>/dev/null; then
+        docker-compose -f "$DOCKER_COMPOSE_FILE" "$@"
+    else
+        msg_error "Docker Compose non disponible"
         return 1
     fi
-    echo -e "\e[1;32mWireguard démarré avec succès.\e[0m"
+}
+
+start_wireguard () {
+    if ! compose up -d; then
+        msg_error "Échec du démarrage de Wireguard."
+        return 1
+    fi
+    msg_success "Wireguard démarré avec succès."
 }
 stop_wireguard () {
-    if ! docker compose -f "$DOCKER_COMPOSE_FILE" down; then
-        echo -e "\e[1;31mÉchec de l'arrêt de Wireguard.\e[0m"
+    if ! compose down; then
+        msg_error "Échec de l'arrêt de Wireguard."
         return 1
     fi
-    echo -e "\e[1;32mWireguard arrêté avec succès.\e[0m"
+    msg_success "Wireguard arrêté avec succès."
 }
 restart_wireguard () {
-    if ! docker compose -f "$DOCKER_COMPOSE_FILE" restart; then
-        echo -e "\e[1;31mÉchec du redémarrage de Wireguard.\e[0m"
+    if ! compose restart; then
+        msg_error "Échec du redémarrage de Wireguard."
         return 1
     fi
-    echo -e "\e[1;32mWireguard redémarré avec succès.\e[0m"
-} 
+    msg_success "Wireguard redémarré avec succès."
+}

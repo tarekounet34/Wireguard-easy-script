@@ -73,9 +73,9 @@ configure_ssh_server() {
         ssh_color="\e[1;32m"
     fi
     
-    local ssh_port=$(grep -oP '^Port \K[0-9]+' /etc/ssh/sshd_config 2>/dev/null || echo "22")
-    local root_login=$(grep -oP '^PermitRootLogin \K\w+' /etc/ssh/sshd_config 2>/dev/null || echo "yes")
-    local password_auth=$(grep -oP '^PasswordAuthentication \K\w+' /etc/ssh/sshd_config 2>/dev/null || echo "yes")
+    local ssh_port=$(get_sshd_option Port 22)
+    local root_login=$(get_sshd_option PermitRootLogin yes)
+    local password_auth=$(get_sshd_option PasswordAuthentication yes)
     
     echo -e "\n    \e[90m🔐 Statut :\e[0m $ssh_color$ssh_status\e[0m"
     echo -e "    \e[90m🔗 Port :\e[0m \e[1;36m$ssh_port\e[0m"
@@ -107,7 +107,7 @@ configure_ssh_port() {
     clear
     echo -e "\e[48;5;236m\e[97m           🔗 CONFIGURATION PORT SSH              \e[0m"
     
-    local current_port=$(grep -oP '^Port \K[0-9]+' /etc/ssh/sshd_config 2>/dev/null || echo "22")
+    local current_port=$(get_sshd_option Port 22)
     
     echo -e "\n\e[48;5;24m\e[97m  📊 ÉTAT ACTUEL  \e[0m"
     echo -e "\n    \e[90m🔗 Port SSH actuel :\e[0m \e[1;36m$current_port\e[0m"
@@ -133,11 +133,12 @@ configure_ssh_port() {
     
     if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
         # Backup de la configuration
-        cp /etc/ssh/sshd_config "/etc/ssh/sshd_config.backup-$(date +%Y%m%d-%H%M%S)"
+        local backup="/etc/ssh/sshd_config.backup-$(date +%Y%m%d-%H%M%S)"
+        cp /etc/ssh/sshd_config "$backup"
         
         # Modifier le port
-        if grep -q "^Port " /etc/ssh/sshd_config; then
-            sed -i "s/^Port .*/Port $NEW_PORT/" /etc/ssh/sshd_config
+        if grep -qE "^[[:space:]]*#?[[:space:]]*Port[[:space:]]" /etc/ssh/sshd_config; then
+            sed -i -E "0,/^[[:space:]]*#?[[:space:]]*Port[[:space:]].*/s//Port $NEW_PORT/" /etc/ssh/sshd_config
         else
             echo "Port $NEW_PORT" >> /etc/ssh/sshd_config
         fi
@@ -154,7 +155,7 @@ configure_ssh_port() {
             fi
         else
             echo -e "\e[1;31m✗ Configuration SSH invalide, restauration...\e[0m"
-            cp "/etc/ssh/sshd_config.backup-$(date +%Y%m%d-%H%M%S)" /etc/ssh/sshd_config
+            cp "$backup" /etc/ssh/sshd_config
         fi
     else
         echo -e "\e[1;33mChangement annulé.\e[0m"
@@ -284,24 +285,57 @@ toggle_ssh_service() {
     fi
 }
 
+# Valeur effective d'une option sshd (sshd -T tient compte des valeurs par défaut et des Include)
+get_sshd_option() {
+    local key="${1,,}" value
+    value="$(sshd -T 2>/dev/null | awk -v k="$key" '$1 == k {print $2; exit}')"
+    echo "${value:-$2}"
+}
+
+# Définit une option dans sshd_config : remplace la première ligne, même commentée,
+# sinon l'ajoute. Valide avec sshd -t et restaure la sauvegarde en cas d'erreur.
+set_sshd_option() {
+    local key="$1" value="$2" config="/etc/ssh/sshd_config"
+    local backup="$config.backup-$(date +%Y%m%d-%H%M%S)"
+    cp "$config" "$backup" || return 1
+
+    if grep -qE "^[[:space:]]*#?[[:space:]]*$key[[:space:]]" "$config"; then
+        sed -i -E "0,/^[[:space:]]*#?[[:space:]]*$key[[:space:]].*/s//$key $value/" "$config"
+    else
+        echo "$key $value" >> "$config"
+    fi
+
+    if ! sshd -t; then
+        echo -e "\e[1;31m✗ Configuration SSH invalide, restauration de la sauvegarde\e[0m"
+        cp "$backup" "$config"
+        return 1
+    fi
+    # Un fichier de /etc/ssh/sshd_config.d/ peut prendre le dessus (la première valeur lue gagne)
+    local effective
+    effective="$(get_sshd_option "$key" "$value")"
+    if [[ "${effective,,}" != "${value,,}" ]]; then
+        echo -e "\e[1;33m⚠️  $key reste à « $effective » : vérifiez /etc/ssh/sshd_config.d/\e[0m"
+    fi
+}
+
 # Toggle root login
 toggle_root_login() {
-    local current_setting=$(grep -oP '^PermitRootLogin \K\w+' /etc/ssh/sshd_config 2>/dev/null || echo "yes")
+    local current_setting=$(get_sshd_option PermitRootLogin yes)
     
     echo -e "\n\e[1;33m📊 Configuration actuelle :\e[0m PermitRootLogin $current_setting"
     
-    if [[ "$current_setting" == "yes" ]]; then
+    if [[ "$current_setting" != "no" ]]; then
         echo -ne "\e[1;33mDésactiver la connexion root via SSH ? [o/N] : \e[0m"
         read -r CONFIRM
         if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            sed -i 's/^PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+            set_sshd_option PermitRootLogin no || return
             echo -e "\e[1;32m✓ Connexion root désactivée\e[0m"
         fi
     else
         echo -ne "\e[1;33mActiver la connexion root via SSH ? [o/N] : \e[0m"
         read -r CONFIRM
         if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            sed -i 's/^PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+            set_sshd_option PermitRootLogin yes || return
             echo -e "\e[1;32m✓ Connexion root activée\e[0m"
         fi
     fi
@@ -311,7 +345,7 @@ toggle_root_login() {
 
 # Toggle password authentication
 toggle_password_auth() {
-    local current_setting=$(grep -oP '^PasswordAuthentication \K\w+' /etc/ssh/sshd_config 2>/dev/null || echo "yes")
+    local current_setting=$(get_sshd_option PasswordAuthentication yes)
     
     echo -e "\n\e[1;33m📊 Configuration actuelle :\e[0m PasswordAuthentication $current_setting"
     
@@ -320,14 +354,14 @@ toggle_password_auth() {
         echo -ne "\e[1;33mDésactiver l'authentification par mot de passe ? [o/N] : \e[0m"
         read -r CONFIRM
         if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            sed -i 's/^PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+            set_sshd_option PasswordAuthentication no || return
             echo -e "\e[1;32m✓ Authentification par mot de passe désactivée\e[0m"
         fi
     else
         echo -ne "\e[1;33mActiver l'authentification par mot de passe ? [o/N] : \e[0m"
         read -r CONFIRM
         if [[ "$CONFIRM" =~ ^[oOyY]$ ]]; then
-            sed -i 's/^PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+            set_sshd_option PasswordAuthentication yes || return
             echo -e "\e[1;32m✓ Authentification par mot de passe activée\e[0m"
         fi
     fi

@@ -26,6 +26,18 @@ function Convert-ToLF {
     }
 }
 
+function Update-Sha256Sums {
+    # Sommes de contrôle vérifiées par la mise à jour automatique des scripts (format sha256sum, LF)
+    $files = @("config_wg.sh", "admin_menu.sh", "version.txt", "CHANGELOG.md", "WG_EASY_VERSION")
+    $files += Get-ChildItem -Path (Join-Path $ScriptRoot "lib"), (Join-Path $ScriptRoot "lib_admin") -Filter *.sh |
+        ForEach-Object { "$($_.Directory.Name)/$($_.Name)" }
+    $lines = foreach ($f in ($files | Sort-Object)) {
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $ScriptRoot $f)).Hash.ToLower()
+        "$hash  $f"
+    }
+    [System.IO.File]::WriteAllText((Join-Path $ScriptRoot "SHA256SUMS"), (($lines -join "`n") + "`n"))
+}
+
 function Get-LastVersion {
     $changelogPath = Join-Path $ScriptRoot "CHANGELOG.md"
     if (-not (Test-Path $changelogPath)) {
@@ -239,6 +251,9 @@ function Add-ChangelogSmart {
             Write-Host "📝 Fichier config_wg.sh mis à jour" -ForegroundColor Green
         }
     }
+
+    Update-Sha256Sums
+    Write-Host "🔐 Fichier SHA256SUMS régénéré" -ForegroundColor Green
 
     Write-Host "`n✅ Changelog mis à jour avec la version $newVersion !" -ForegroundColor Green
     Write-Host "📝 Fichier version.txt également mis à jour" -ForegroundColor Green

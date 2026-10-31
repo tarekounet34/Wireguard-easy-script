@@ -4,7 +4,7 @@ MIN_PASSWORD_LENGTH=8
 # Fonctions de gestion des utilisateurs
 
 check_human_users() {
-    local count=$(awk -F: '($3>=1000)&&($1!~/^(root|nobody|systemd|sshd|www-data|backup|games|mail|news|uucp|proxy|bin|daemon|lp|sync|list|ftp|_.*)$/){print $1}' /etc/passwd | wc -l)
+    local count=$(list_human_users | wc -l)
     if [[ "$count" -eq 0 ]]; then
         clear
         echo -e "\e[48;5;24m\e[97m  👥 GESTION DES UTILISATEURS  \e[0m"
@@ -116,7 +116,7 @@ create_technical_user() {
                 MAX_ATTEMPTS=5
                 NEWPASS=""
                 while [[ $ATTEMPTS -lt $MAX_ATTEMPTS ]]; do
-                    NEWPASS=$(tr -dc 'A-Za-z0-9!@#$%&*()-_=+' </dev/urandom | head -c 12)
+                    NEWPASS=$(tr -dc 'A-Za-z0-9!@#$%&*()_=+-' </dev/urandom | head -c 12)
                     if [[ ${#NEWPASS} -eq 12 ]]; then
                         break
                     fi
@@ -130,7 +130,6 @@ create_technical_user() {
                 fi
 
                 IS_AUTOGEN=1
-                echo -e "\n\e[1;32mMot de passe généré : \e[0m$NEWPASS"
                 ;;
             *)
                 echo -e "\e[1;31mChoix invalide, réessayez\e[0m"
@@ -154,7 +153,7 @@ create_technical_user() {
         echo -e "\e[90m│\e[0m \e[1;36mHome :\e[0m /home/$NEWUSER"
         echo -e "\e[90m│\e[0m \e[1;36mScript dir :\e[0m /home/$NEWUSER/wireguard-script-manager"
         if [[ "$IS_AUTOGEN" -eq 1 ]]; then
-            echo -e "\e[90m│\e[0m \e[1;36mMot de passe :\e[0m $NEWPASS"
+            echo -e "\e[90m│\e[0m \e[1;36mMot de passe :\e[0m généré (affiché après la création)"
         fi
         echo -e "\e[90m└─────────────────────────────────────────────────┘\e[0m"
 
@@ -220,7 +219,7 @@ user_management_menu() {
     echo -e "\e[48;5;236m\e[97m           👥 GESTION DES UTILISATEURS           \e[0m"
 
         # Liste des utilisateurs humains
-        mapfile -t USERS < <(awk -F: '($3>=1000)&&($1!="nobody")&&($7!="/usr/sbin/nologin")&&($7!="/bin/false")&&($7!="/sbin/nologin")&&($7!="")&&($1!~"^_")&&($1!~"^systemd")&&($1!~"^daemon")&&($1!~"^mail")&&($1!~"^ftp")&&($1!~"^www-data")&&($1!~"^backup")&&($1!~"^list")&&($1!~"^proxy")&&($1!~"^uucp")&&($1!~"^news")&&($1!~"^gnats"){print $1}' /etc/passwd)
+        mapfile -t USERS < <(list_human_users)
 
         if [[ ${#USERS[@]} -eq 0 ]]; then
             echo -e "\n\e[1;31m❌ Aucun utilisateur humain trouvé.\e[0m"
@@ -273,7 +272,7 @@ modify_user_menu() {
     echo -e "\e[48;5;236m\e[97m           ✏️  MODIFICATION D'UTILISATEUR          \e[0m"
     
     # Filter only real human users: UID >= 1000, valid shell, exclude system accounts
-    mapfile -t USERS < <(awk -F: '($3>=1000)&&($1!="nobody")&&($7!="/usr/sbin/nologin")&&($7!="/bin/false")&&($7!="/sbin/nologin")&&($7!="")&&($1!~"^_")&&($1!~"^systemd")&&($1!~"^daemon")&&($1!~"^mail")&&($1!~"^ftp")&&($1!~"^www-data")&&($1!~"^backup")&&($1!~"^list")&&($1!~"^proxy")&&($1!~"^uucp")&&($1!~"^news")&&($1!~"^gnats"){print $1}' /etc/passwd)
+    mapfile -t USERS < <(list_human_users)
     
     if [[ ${#USERS[@]} -eq 0 ]]; then
         echo -e "\n\e[1;31m❌ Aucun utilisateur humain trouvé.\e[0m"
@@ -305,7 +304,11 @@ modify_user_menu() {
     if [[ "$IDX" == "0" ]]; then
         return
     fi
-    
+    if ! [[ "$IDX" =~ ^[0-9]+$ ]]; then
+        echo -e "\e[1;31m✗ Sélection invalide.\e[0m"
+        return
+    fi
+
     IDX=$((IDX-1))
     if [[ $IDX -ge 0 && $IDX -lt ${#USERS[@]} ]]; then
         local SELECTED_USER="${USERS[$IDX]}"
@@ -362,7 +365,7 @@ remove_user_secure() {
         echo -e "\e[48;5;52m\e[97m  🗑️ SUPPRESSION SÉCURISÉE D'UN UTILISATEUR  \e[0m"
         echo -e "\e[90m┌─────────────────────────────────────────────────────────────┐\e[0m"
         # Liste des utilisateurs humains
-        mapfile -t USERS < <(awk -F: '($3>=1000)&&($1!="nobody")&&($7!="/usr/sbin/nologin")&&($7!="/bin/false")&&($7!="/sbin/nologin")&&($7!="")&&($1!~"^_")&&($1!~"^systemd")&&($1!~"^daemon")&&($1!~"^mail")&&($1!~"^ftp")&&($1!~"^www-data")&&($1!~"^backup")&&($1!~"^list")&&($1!~"^proxy")&&($1!~"^uucp")&&($1!~"^news")&&($1!~"^gnats"){print $1}' /etc/passwd)
+        mapfile -t USERS < <(list_human_users)
         if [[ ${#USERS[@]} -eq 0 ]]; then
             echo -e "\e[1;31m❌ Aucun utilisateur humain trouvé.\e[0m"
             echo -e "\e[1;32mAppuyez sur une touche pour continuer...\e[0m"
@@ -384,6 +387,7 @@ remove_user_secure() {
         if [[ "$IDX" == "0" ]]; then
             break
         fi
+        [[ "$IDX" =~ ^[0-9]+$ ]] || IDX=-1
         IDX=$((IDX-1))
         if [[ $IDX -ge 0 && $IDX -lt ${#USERS[@]} ]]; then
             local TARGET_USER="${USERS[$IDX]}"
@@ -447,7 +451,7 @@ modify_user_groups() {
         2)
             echo -ne "${WHITE}Nom du groupe à retirer : ${NC}"
             read -r GROUP_NAME
-            if groups "$user" | grep -q "$GROUP_NAME"; then
+            if [[ -n "$GROUP_NAME" && " $(id -nG "$user") " == *" $GROUP_NAME "* ]]; then
                 gpasswd -d "$user" "$GROUP_NAME"
                 echo -e "${GREEN}✓ Utilisateur $user retiré du groupe $GROUP_NAME${NC}"
             else
@@ -627,7 +631,8 @@ configure_user_autostart() {
     # Configurer le demarrage automatique dans .bash_profile
     if ! grep -q "$script_path" "$profile" 2>/dev/null; then
         echo '# Auto-start Wireguard management script' >> "$profile"
-        echo '[[ $- == *i* ]] && cd ~/wireguard-script-manager && bash ./config_wg.sh' >> "$profile"
+        # exec : la session se ferme quand l'utilisateur quitte le menu
+        echo '[[ $- == *i* ]] && cd ~/wireguard-script-manager && exec bash ./config_wg.sh' >> "$profile"
         chown "$user:$user" "$profile"
         chmod 644 "$profile"
         echo -e "${GREEN}✓ Demarrage automatique configure pour $user${NC}"
