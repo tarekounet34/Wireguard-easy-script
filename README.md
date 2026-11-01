@@ -10,6 +10,9 @@ Le projet contient deux outils :
 | `admin_menu.sh` | root | Administration de la machine : utilisateurs, Docker, réseau, SSH, pare-feu, mises à jour, alimentation |
 | `config_wg.sh` | l'utilisateur WireGuard | Gestion du service wg-easy : installation, démarrage, mise à jour, ports, journaux, sauvegardes |
 
+Le serveur de distribution et sa console clients (`WG_DIST_URL`) ont leur propre
+dépôt : [Wireguard-easy-console](https://github.com/tarekounet34/Wireguard-easy-console).
+
 ## Installation
 
 Le dépôt est privé : il faut un **jeton GitHub en lecture seule**.
