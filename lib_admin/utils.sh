@@ -7,14 +7,19 @@ admin_init() {
     ui_init
     log_msg INFO "ouverture du menu d'administration"
     check_and_install_docker
+    if [[ -n "$DIST_URL" ]]; then
+        report_timer_install
+        send_report >/dev/null 2>&1   # rapide (10 s max) : l'état affiché est à jour
+    fi
 }
 
 system_summary() {
     local os uptime_s
     os="$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME")"
     uptime_s="$(cut -d. -f1 /proc/uptime 2>/dev/null)"
-    printf '%s • %s\nIP %s • actif depuis %s' \
-        "$(hostname)" "${os:-GNU/Linux}" "$(primary_ip)" "$(format_duration "${uptime_s:-0}")"
+    printf '%s • %s\nIP %s • actif depuis %s\n%s' \
+        "$(hostname)" "${os:-GNU/Linux}" "$(primary_ip)" "$(format_duration "${uptime_s:-0}")" \
+        "$(console_status_text)"
 }
 
 admin_main_menu() {

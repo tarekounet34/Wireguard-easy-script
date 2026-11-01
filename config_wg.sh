@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wireguard Easy Script - gestion du service wg-easy (compte utilisateur)
 # Author: Tarek.E
-# Repository: https://github.com/tarekounet/Wireguard-easy-script
+# Repository: https://github.com/tarekounet34/Wireguard-easy-script
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
@@ -12,18 +12,47 @@ cd "$SCRIPT_DIR" || exit 1
 # Ce bloc est volontairement autonome : il doit fonctionner même si lib/ est
 # absent ou ancien. Il est identique dans admin_menu.sh.
 
-RAW_BASE_URL="https://raw.githubusercontent.com/tarekounet/Wireguard-easy-script"
+# Serveur de distribution (console clients/jetons). Vide = téléchargement direct
+# depuis GitHub. Remplaçable par WG_DIST_URL ou par le fichier « server ».
+DEFAULT_DIST_URL=""
+GITHUB_RAW_URL="https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script"
+CONFIG_DIRS=("$HOME/.config/wireguard-easy-script" /etc/wireguard-easy-script)
+
+# Première ligne du premier fichier lisible parmi les dossiers de config
+read_config() {
+    local d
+    for d in "${CONFIG_DIRS[@]}"; do
+        [[ -r "$d/$1" ]] && { head -n1 "$d/$1" | tr -d '\r\n '; return; }
+    done
+}
+DIST_URL="${WG_DIST_URL:-$(read_config server)}"
+DIST_URL="${DIST_URL:-$DEFAULT_DIST_URL}"; DIST_URL="${DIST_URL%/}"
+RAW_BASE_URL="${DIST_URL:+$DIST_URL/raw}"
+RAW_BASE_URL="${RAW_BASE_URL:-$GITHUB_RAW_URL}"
 BRANCH="main"
 APP_ENTRY="config_wg.sh"
 APP_FILES=(config_wg.sh version.txt CHANGELOG.md WG_EASY_VERSION
            lib/core.sh lib/ui.sh lib/utils.sh lib/docker.sh lib/menu.sh)
 APP_MODULES=(lib/core.sh lib/ui.sh lib/utils.sh lib/docker.sh lib/menu.sh)
 
+# Jeton d'accès : jeton client du serveur de distribution, ou jeton GitHub
+# (variable WG_GITHUB_TOKEN, sinon fichier « token » du compte, sinon système)
+github_token() {
+    if [[ -n "${WG_GITHUB_TOKEN:-}" ]]; then echo "$WG_GITHUB_TOKEN"; return; fi
+    read_config token
+}
+
+# Télécharge une URL sur stdout. Code de retour = celui de curl (0 = succès).
 fetch_url() {
+    local token=""
+    # Le jeton n'est envoyé qu'au serveur de distribution ou à GitHub
+    [[ "$1" == "$RAW_BASE_URL"/* || ( -n "$DIST_URL" && "$1" == "$DIST_URL"/* ) ]] && token="$(github_token)"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
+        # Le jeton passe par stdin (-K -) : il n'apparaît pas dans la liste des processus
+        { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"
+' "$token"; }             | curl -K - -fsSL --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO- --timeout=10 --tries=1 "$1" 2>/dev/null
+        wget -qO- --timeout=10 --tries=1 ${token:+--header="Authorization: token $token"} "$1" 2>/dev/null
     else
         return 1
     fi

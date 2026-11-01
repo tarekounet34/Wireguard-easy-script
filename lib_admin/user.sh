@@ -249,6 +249,8 @@ user_provision() {
     done
     chmod +x "$dest/config_wg.sh"
     chown -R "$u:" "$dest"
+    # Serveur et jeton d'accès : nécessaires aux mises à jour du compte
+    access_sync_user "$u"
     getent group docker >/dev/null && ! id -nG "$u" | grep -qw docker && usermod -aG docker "$u"
     log_msg INFO "gestionnaire installé pour $u"
 

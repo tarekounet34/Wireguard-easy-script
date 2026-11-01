@@ -235,7 +235,9 @@ wg_update_container() {
     local_v="$(wg_local_version)"
     remote_v="$(wg_remote_version)"
     if [[ -z "$remote_v" ]]; then
-        ui_error "$title" "Impossible de récupérer la dernière version de wg-easy (réseau ?)."
+        ui_error "$title" "Impossible de récupérer la dernière version de wg-easy.
+
+$(fetch_error_reason "$RAW_BASE_URL/$BRANCH/WG_EASY_VERSION")"
         return 1
     fi
     if [[ -n "$local_v" ]] && ! version_gt "$remote_v" "$local_v"; then
@@ -258,6 +260,39 @@ wg_update_container() {
         compose up -d >/dev/null 2>&1
         ui_error "$title" "Échec : le docker-compose.yml précédent a été restauré."
         return 1
+    fi
+}
+
+# Mise à jour sans interface (consigne de la console), en root.
+# Écrit une ligne de résultat « ok: ... » ou « echec: ... » sur stdout.
+wg_apply_version() {
+    local target="$1" current owner file
+    [[ "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "echec: version invalide"; return 1; }
+    current="$(wg_local_version)"
+    if [[ -n "$current" ]] && ! version_gt "$target" "$current"; then
+        echo "ok: deja $current"; return 0
+    fi
+    owner="$(stat -c %U "$DOCKER_WG_DIR" 2>/dev/null || echo root)"
+    if docker volume inspect "$(wg_volume)" >/dev/null 2>&1; then
+        mkdir -p "$WG_BACKUP_DIR" && chmod 700 "$WG_BACKUP_DIR"
+        file="$WG_BACKUP_DIR/wg-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+        if ! wg_volume_backup "$(wg_volume)" "$(wg_image)" "$file"; then
+            echo "echec: sauvegarde impossible, rien n'a ete modifie"; return 1
+        fi
+        chmod 600 "$file"; cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
+        chown -R "$owner:" "$WG_BACKUP_DIR"
+    fi
+    cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak"
+    sed -i "s|image: $WG_IMAGE_REPO:.*|image: $WG_IMAGE_REPO:$target|" "$DOCKER_COMPOSE_FILE"
+    chown "$owner:" "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak"
+    if compose pull -q && compose up -d; then
+        log_msg INFO "wg-easy ${current:-?} -> $target (console)"
+        echo "ok: ${current:-?} -> $target"
+    else
+        mv -f "$DOCKER_COMPOSE_FILE.bak" "$DOCKER_COMPOSE_FILE"
+        compose up -d >/dev/null 2>&1
+        log_msg ERROR "wg-easy -> $target echoue, retour a ${current:-?}"
+        echo "echec: mise a jour impossible, retour a ${current:-?}"; return 1
     fi
 }
 
