@@ -252,9 +252,15 @@ send_report() {
     return 1
 }
 
-# Applique les consignes renvoyées par la console, puis renvoie un rapport
-# pour qu'elle voie le résultat tout de suite
+# Applique les consignes renvoyées par la console
 report_apply_actions() {
+    report_run_commands "$1"
+    report_wg_update "$1"
+}
+
+# Mise à jour de wg-easy demandée par la console, puis nouveau rapport
+# pour qu'elle voie le résultat tout de suite
+report_wg_update() {
     local target u home
     target="$(sed -n 's/.*"wg_easy_update"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' <<< "$1")"
     [[ -n "$target" ]] || return 0
@@ -268,6 +274,106 @@ report_apply_actions() {
     done < <(list_login_accounts)
     [[ -n "$WG_UPDATE_RESULT" ]] && send_report --no-actions
     WG_UPDATE_RESULT=""
+}
+
+##############################
+#   COMMANDES À DISTANCE     #
+##############################
+# La console dépose des commandes ; elles arrivent dans la réponse au rapport
+# sous la forme « id:commande,id:commande ». Seules les commandes ci-dessous
+# existent : la console ne peut pas faire exécuter autre chose.
+
+report_run_commands() {
+    local list item id cmd output rc
+    local -a items
+    list="$(sed -n 's/.*"commands"[[:space:]]*:[[:space:]]*"\([0-9a-z_:,]*\)".*/\1/p' <<< "$1")"
+    [[ -n "$list" ]] || return 0
+    IFS=',' read -ra items <<< "$list"
+    for item in "${items[@]}"; do
+        id="${item%%:*}"; cmd="${item#*:}"
+        [[ "$id" =~ ^[0-9]+$ ]] || continue
+        case "$cmd" in
+            restart_wg) output="$(remote_restart_wg 2>&1)"; rc=$? ;;
+            diagnostic) output="$(remote_diagnostic 2>&1)"; rc=0 ;;
+            *) output="Commande inconnue de cette version du script : $cmd"; rc=1 ;;
+        esac
+        log_msg INFO "commande console $id ($cmd) : code $rc"
+        report_command_result "$id" "$rc" "$output"
+    done
+}
+
+# Texte → chaîne JSON (sans les guillemets) : contrôles retirés, \ " tabulations et sauts de ligne échappés
+json_escape() {
+    local s
+    s="$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' -e 's/\r//g')"
+    printf '%s' "${s//$'\n'/\\n}"
+}
+
+report_command_result() {
+    local id="$1" rc="$2" output="$3" token ok=false
+    (( rc == 0 )) && ok=true
+    token="$(read_config token)"
+    # Jeton par un descripteur (invisible dans la liste des processus), résultat sur stdin
+    printf '{"ok":%s,"output":"%s"}' "$ok" "$(json_escape "${output:0:60000}")" \
+        | curl -K <(printf 'header = "Authorization: token %s"\n' "$token") -fsS -m 20 \
+            -H 'Content-Type: application/json' --data-binary @- \
+            "$DIST_URL/api/commands/$id/result" >/dev/null 2>&1 \
+        || log_msg WARN "commande console $id : résultat non transmis"
+}
+
+# Redémarre wg-easy pour chaque compte qui l'héberge
+remote_restart_wg() {
+    local u home found=0 rc=0
+    while read -r u; do
+        home="$(user_home "$u")"
+        [[ -f "$home/docker-wireguard/docker-compose.yml" ]] || continue
+        found=1
+        wg_set_paths "$home"
+        echo "== $u : redémarrage de wg-easy"
+        compose restart || rc=1
+    done < <(list_login_accounts)
+    if (( ! found )); then
+        echo "wg-easy n'est configuré pour aucun compte."
+        return 1
+    fi
+    sleep 5
+    echo "État : $(wg_status || echo absent)"
+    return "$rc"
+}
+
+# État de la machine pour le support. Pas de clés WireGuard ni d'adresses des clients VPN.
+remote_diagnostic() {
+    local peers up rx tx
+    echo "== Machine"
+    echo "Date : $(date '+%F %T %Z')"
+    echo "Hôte : $(hostname)"
+    echo "Système : $(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") · noyau $(uname -r)"
+    echo "Allumée depuis : $(uptime -p 2>/dev/null)"
+    echo "Charge : $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
+    echo "Script : $(app_version)"
+    echo "$(console_status_text)"
+    echo
+    echo "== Mémoire et disque"
+    free -h 2>/dev/null
+    df -h / /var/lib/docker 2>/dev/null | awk '!seen[$0]++'
+    echo
+    echo "== Réseau"
+    ip -br address 2>/dev/null | grep -v '^lo '
+    echo "Route par défaut : $(ip route show default 2>/dev/null | head -n1)"
+    echo "Ports UDP en écoute :"
+    ss -ulnp 2>/dev/null | awk 'NR > 1 { print "  " $5 }' | sort -u
+    echo
+    echo "== Docker"
+    docker version --format 'Docker {{.Server.Version}}' 2>/dev/null || echo "Docker injoignable"
+    docker ps -a --filter "name=$WG_CONTAINER" --format '{{.Names}} · {{.Image}} · {{.Status}}' 2>/dev/null
+    read -r peers up rx tx < <(report_wg_stats)
+    echo "Clients VPN : ${up:-0} connectés sur ${peers:-0} · reçu ${rx:-0} o · envoyé ${tx:-0} o"
+    echo
+    echo "== Journal de wg-easy (50 dernières lignes)"
+    docker logs --tail 50 "$WG_CONTAINER" 2>&1 | tail -n 50
+    echo
+    echo "== Journal du script (30 dernières lignes)"
+    tail -n 30 "$LOG_FILE" 2>/dev/null
 }
 
 _report_status() {
