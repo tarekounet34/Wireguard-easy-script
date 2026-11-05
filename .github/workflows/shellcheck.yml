@@ -24,6 +24,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Vérification de SHA256SUMS
         run: sha256sum -c --strict SHA256SUMS
+      - name: Signature de SHA256SUMS
+        run: |
+          key="$(sed -n 's/^WG_SIGNING_PUBKEY="\(.*\)"$/\1/p' admin_menu.sh)"
+          [ "$key" = "$(sed -n 's/^WG_SIGNING_PUBKEY="\(.*\)"$/\1/p' config_wg.sh)" ] \
+            || { echo "::error::clés différentes dans admin_menu.sh et config_wg.sh"; exit 1; }
+          [ -n "$key" ] || { echo "::warning::versions non signées : WG_SIGNING_PUBKEY est vide"; exit 0; }
+          printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$key" > /tmp/pub.pem
+          base64 -d SHA256SUMS.sig > /tmp/sig
+          openssl dgst -sha256 -verify /tmp/pub.pem -signature /tmp/sig SHA256SUMS
       - name: version.txt correspond au tag
         run: |
           v="$(head -n1 version.txt | tr -d '\r\n ')"

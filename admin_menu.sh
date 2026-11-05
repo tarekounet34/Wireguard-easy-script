@@ -22,6 +22,9 @@ fi
 # Serveur de distribution (console clients/jetons). Vide = téléchargement direct
 # depuis GitHub. Remplaçable par WG_DIST_URL ou par le fichier « server ».
 DEFAULT_DIST_URL=""
+# Clé publique de signature des versions (une ligne, sans les lignes BEGIN/END).
+# Une fois renseignée, toute version sans signature valide est refusée. Identique dans config_wg.sh.
+WG_SIGNING_PUBKEY=""
 GITHUB_RAW_URL="https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script"
 CONFIG_DIRS=("$HOME/.config/wireguard-easy-script" /etc/wireguard-easy-script)
 
@@ -52,15 +55,22 @@ github_token() {
     read_config token
 }
 
+# Le jeton ne circule en clair que sur un réseau privé (tests) : HTTPS partout ailleurs
+url_is_safe() {
+    case "$1" in ""|https://*) return 0 ;; http://*) ;; *) return 1 ;; esac
+    local host="${1#http://}"; host="${host%%[:/]*}"
+    [[ "$host" == localhost || "$host" =~ ^(127\.[0-9]+|10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+$ ]]
+}
+
 # Télécharge une URL sur stdout. Code de retour = celui de curl (0 = succès).
 fetch_url() {
     local token=""
     # Le jeton n'est envoyé qu'au serveur de distribution ou à GitHub
-    [[ "$1" == "$RAW_BASE_URL"/* || ( -n "$DIST_URL" && "$1" == "$DIST_URL"/* ) ]] && token="$(github_token)"
+    [[ "$1" == "$RAW_BASE_URL"/* || ( -n "$DIST_URL" && "$1" == "$DIST_URL"/* ) ]] && url_is_safe "$DIST_URL" && token="$(github_token)"
     if command -v curl >/dev/null 2>&1; then
         # Le jeton passe par stdin (-K -) : il n'apparaît pas dans la liste des processus
         { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"
-' "$token"; }             | curl -K - -fsSL --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
+' "$token"; }             | curl -K - -fsSL --proto-redir =https --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
         wget -qO- --timeout=10 --tries=1 ${token:+--header="Authorization: token $token"} "$1" 2>/dev/null
     else
@@ -75,6 +85,17 @@ version_gt() {
     [[ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1)" == "$a" ]]
 }
 
+# Vérifie la signature de $2/SHA256SUMS : un serveur compromis ne peut pas signer sans la clé privée
+release_signature_ok() {
+    [[ -n "$WG_SIGNING_PUBKEY" ]] || return 0
+    local base="$1" tmp="$2"
+    command -v openssl >/dev/null 2>&1 || return 1
+    fetch_url "$base/SHA256SUMS.sig" | base64 -d > "$tmp/sig" 2>/dev/null
+    [[ -s "$tmp/sig" ]] || return 1
+    printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$WG_SIGNING_PUBKEY" > "$tmp/pub.pem"
+    openssl dgst -sha256 -verify "$tmp/pub.pem" -signature "$tmp/sig" "$tmp/SHA256SUMS" >/dev/null 2>&1
+}
+
 # Télécharge des fichiers depuis le tag v<version>, vérifie chaque SHA256 avec
 # le SHA256SUMS du même tag, puis installe tout d'un coup (rien n'est modifié en cas d'échec).
 secure_release_download() {
@@ -83,6 +104,10 @@ secure_release_download() {
     tmp="$(mktemp -d)" || return 1
     if ! fetch_url "$base/SHA256SUMS" > "$tmp/SHA256SUMS" || [[ ! -s "$tmp/SHA256SUMS" ]]; then
         echo "❌ SHA256SUMS introuvable pour v$version : téléchargement refusé" >&2
+        rm -rf "$tmp"; return 1
+    fi
+    if ! release_signature_ok "$base" "$tmp"; then
+        echo "❌ Signature absente ou invalide pour v$version : téléchargement refusé" >&2
         rm -rf "$tmp"; return 1
     fi
     for f in "$@"; do

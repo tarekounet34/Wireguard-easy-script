@@ -122,6 +122,10 @@ Rapport toutes les 15 min : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/n
                     ui_error "Serveur" "Adresse invalide (ex. https://wg.mondomaine.fr)."
                     continue
                 fi
+                if ! url_is_safe "$server"; then
+                    ui_error "Serveur" "Adresse refusée : le jeton circulerait en clair sur Internet.\nUtilisez une adresse en https://. Le HTTP n'est accepté que sur un réseau privé (tests)."
+                    continue
+                fi
                 if [[ "$server" == http://* ]] && ! ui_yesno "Serveur" "⚠️  Adresse en HTTP non chiffré : le jeton circulera en clair.
 À réserver aux tests sur votre réseau local.
 
@@ -207,13 +211,19 @@ report_wg_stats() {
 report_vpn_clients() { read -r n _ < <(report_wg_stats); echo "${n:-0}"; }
 
 report_json() {
-    local wg peers up rx tx
+    local wg peers up rx tx disk running wg_running=-1
     wg="$(docker inspect -f '{{.Config.Image}}' wg-easy 2>/dev/null)"; wg="${wg##*:}"
     read -r peers up rx tx < <(report_wg_stats)
-    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s"}' \
+    disk="$(df --output=pcent / 2>/dev/null | tail -n1 | tr -cd '0-9')"
+    # -1 : inconnu (wg-easy n'est pas installé sur cette machine)
+    if [[ -n "$wg" ]]; then
+        running="$(docker inspect -f '{{.State.Running}}' wg-easy 2>/dev/null)"
+        if [[ "$running" == "true" ]]; then wg_running=1; else wg_running=0; fi
+    fi
+    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s","disk_percent":%d,"wg_running":%d}' \
         "$(report_machine_id)" "$(hostname | tr -cd 'A-Za-z0-9.-')" "$(app_version)" "$wg" \
         "$(report_accounts)" "${peers:-0}" "${up:-0}" "${rx:-0}" "${tx:-0}" \
-        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")"
+        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")" "${disk:--1}" "$wg_running"
 }
 
 report_summary() {
@@ -229,6 +239,9 @@ REPORT_STATUS_FILE="$SYSTEM_CONFIG_DIR/console-status"
 send_report() {
     local token response rc client
     [[ -n "$DIST_URL" ]] || return 0
+    if ! url_is_safe "$DIST_URL"; then
+        _report_status err "adresse non chiffrée refusée : utilisez https://"; return 1
+    fi
     token="$(read_config token)"
     if [[ -z "$token" ]]; then
         _report_status err "aucun jeton configuré"; return 1
@@ -258,12 +271,25 @@ report_apply_actions() {
     report_wg_update "$1"
 }
 
+# Attend (60 s au plus) que WireGuard réponde dans le container : démarré ne veut pas dire prêt
+wg_wait_online() {
+    local i
+    for i in {1..30}; do
+        docker exec wg-easy wg show >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    return 1
+}
+
 # Mise à jour de wg-easy demandée par la console, puis nouveau rapport
 # pour qu'elle voie le résultat tout de suite
 report_wg_update() {
     local target u home
     target="$(sed -n 's/.*"wg_easy_update"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' <<< "$1")"
     [[ -n "$target" ]] || return 0
+    # La console affiche « mise à jour en cours » dès ce rapport
+    WG_UPDATE_RESULT="en_cours:$target"
+    send_report --no-actions
     WG_UPDATE_RESULT=""
     while read -r u; do
         home="$(user_home "$u")"
@@ -272,6 +298,7 @@ report_wg_update() {
         WG_UPDATE_RESULT="$(wg_apply_version "$target" 2>/dev/null | tail -n1)"
         log_msg INFO "consigne console wg-easy $target ($u) : $WG_UPDATE_RESULT"
     done < <(list_login_accounts)
+    wg_wait_online
     [[ -n "$WG_UPDATE_RESULT" ]] && send_report --no-actions
     WG_UPDATE_RESULT=""
 }
@@ -295,6 +322,10 @@ report_run_commands() {
         case "$cmd" in
             restart_wg) output="$(remote_restart_wg 2>&1)"; rc=$? ;;
             diagnostic) output="$(remote_diagnostic 2>&1)"; rc=0 ;;
+            backup_wg) output="$(remote_backup_wg 2>&1)"; rc=$? ;;
+            storage) output="$(remote_storage 2>&1)"; rc=0 ;;
+            update_system) output="$(remote_update_system 2>&1)"; rc=$? ;;
+            reboot) output="$(remote_reboot 2>&1)"; rc=$? ;;
             *) output="Commande inconnue de cette version du script : $cmd"; rc=1 ;;
         esac
         log_msg INFO "commande console $id ($cmd) : code $rc"
@@ -339,6 +370,78 @@ remote_restart_wg() {
     sleep 5
     echo "État : $(wg_status || echo absent)"
     return "$rc"
+}
+
+# Sauvegarde du volume de wg-easy pour chaque compte qui l'héberge (mêmes fichiers
+# que la sauvegarde faite avant une mise à jour). L'archive reste sur la machine.
+remote_backup_wg() {
+    local u home file owner found=0 rc=0
+    while read -r u; do
+        home="$(user_home "$u")"
+        [[ -f "$home/docker-wireguard/docker-compose.yml" ]] || continue
+        wg_set_paths "$home"
+        docker volume inspect "$(wg_volume)" >/dev/null 2>&1 || continue
+        found=1
+        owner="$(stat -c %U "$DOCKER_WG_DIR" 2>/dev/null || echo root)"
+        mkdir -p "$WG_BACKUP_DIR" && chmod 700 "$WG_BACKUP_DIR"
+        file="$WG_BACKUP_DIR/wg-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+        if wg_volume_backup "$(wg_volume)" "$(wg_image)" "$file"; then
+            chmod 600 "$file"; cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
+            chown -R "$owner:" "$WG_BACKUP_DIR"
+            echo "$u : sauvegarde créée, $(basename "$file") ($(du -h "$file" | cut -f1))"
+        else
+            echo "$u : sauvegarde impossible"
+            rc=1
+        fi
+    done < <(list_login_accounts)
+    if (( ! found )); then
+        echo "Aucun volume wg-easy à sauvegarder sur cette machine."
+        return 1
+    fi
+    return "$rc"
+}
+
+# Mise à jour des paquets, sans changer de version majeure ni redémarrer.
+# Garde les fichiers de configuration locaux : aucune question, aucun réglage écrasé.
+remote_update_system() {
+    if ! command -v apt-get >/dev/null 2>&1; then
+        echo "apt-get absent : mise à jour non prise en charge sur ce système."
+        return 1
+    fi
+    local log rc
+    log="$(mktemp)" || return 1
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq >"$log" 2>&1 \
+        && apt-get upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold >>"$log" 2>&1
+    rc=$?
+    tail -n 40 "$log"
+    rm -f "$log"
+    if [[ -f /var/run/reboot-required ]]; then
+        echo; echo "⚠️  Redémarrage nécessaire pour terminer la mise à jour."
+    fi
+    return "$rc"
+}
+
+# Redémarrage différé d'une minute : le résultat a le temps de partir vers la console
+remote_reboot() {
+    if shutdown -r +1 "Redémarrage demandé depuis la console" 2>&1; then
+        echo "Redémarrage programmé dans une minute."
+        return 0
+    fi
+    echo "Redémarrage impossible."
+    return 1
+}
+
+# Occupation du disque, pour comprendre une alerte de disque plein
+remote_storage() {
+    echo "== Systèmes de fichiers"
+    df -h -x tmpfs -x devtmpfs 2>/dev/null
+    echo
+    echo "== Docker"
+    docker system df 2>/dev/null || echo "Docker injoignable"
+    echo
+    echo "== Dossiers les plus volumineux de /var"
+    du -xh --max-depth=2 /var 2>/dev/null | sort -rh | head -n 15
 }
 
 # État de la machine pour le support. Pas de clés WireGuard ni d'adresses des clients VPN.

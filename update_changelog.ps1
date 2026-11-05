@@ -37,6 +37,25 @@ function Update-Sha256Sums {
     [System.IO.File]::WriteAllText((Join-Path $ScriptRoot "SHA256SUMS"), (($lines -join "`n") + "`n"))
 }
 
+function Update-Signature {
+    # Signe SHA256SUMS avec la clé privée indiquée par WG_SIGNING_KEY (hors du dépôt, voir le README de la console)
+    $key = $env:WG_SIGNING_KEY
+    $sums = Join-Path $ScriptRoot "SHA256SUMS"
+    if (-not $key -or -not (Test-Path -LiteralPath $key)) {
+        Write-Host "⚠️  WG_SIGNING_KEY non définie : version NON signée" -ForegroundColor Yellow
+        return
+    }
+    $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+    if (-not $openssl) { $openssl = "C:\Program Files\Git\usr\bin\openssl.exe" }
+    $binary = Join-Path ([System.IO.Path]::GetTempPath()) "wges-$PID.sig"
+    & $openssl dgst -sha256 -sign $key -out $binary $sums
+    if ($LASTEXITCODE -ne 0) { throw "Signature de SHA256SUMS impossible" }
+    $signature = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($binary))
+    Remove-Item -LiteralPath $binary
+    [System.IO.File]::WriteAllText((Join-Path $ScriptRoot "SHA256SUMS.sig"), "$signature`n")
+    Write-Host "✍️  SHA256SUMS signé" -ForegroundColor Green
+}
+
 function Get-LastVersion {
     $changelogPath = Join-Path $ScriptRoot "CHANGELOG.md"
     if (-not (Test-Path $changelogPath)) {
@@ -199,6 +218,7 @@ function Add-ChangelogSmart {
     Convert-AllToLF
     Update-Sha256Sums
     Write-Host "🔐 Fichier SHA256SUMS régénéré" -ForegroundColor Green
+    Update-Signature
 
     Write-Host "`n✅ Changelog mis à jour avec la version $newVersion !" -ForegroundColor Green
     Write-Host "📝 Fichier version.txt également mis à jour" -ForegroundColor Green
