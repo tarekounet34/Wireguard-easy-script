@@ -211,7 +211,14 @@ report_wg_stats() {
 report_vpn_clients() { read -r n _ < <(report_wg_stats); echo "${n:-0}"; }
 
 report_json() {
-    local wg peers up rx tx disk running wg_running=-1
+    local wg peers up rx tx disk running wg_running=-1 reboot=0 reboot_since=0 os_id os_version
+    # Redémarrage en attente (mise à jour du noyau...) et depuis quand : la console alerte s'il traîne
+    if [[ -f /var/run/reboot-required ]]; then
+        reboot=1; reboot_since="$(stat -c %Y /var/run/reboot-required 2>/dev/null || echo 0)"
+    fi
+    # Système, pour signaler une fin de support (ex. debian 11)
+    os_id="$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}" | tr -cd 'a-z0-9.')"
+    os_version="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_ID:-}" | tr -cd 'a-z0-9.')"
     wg="$(docker inspect -f '{{.Config.Image}}' wg-easy 2>/dev/null)"; wg="${wg##*:}"
     read -r peers up rx tx < <(report_wg_stats)
     disk="$(df --output=pcent / 2>/dev/null | tail -n1 | tr -cd '0-9')"
@@ -220,10 +227,10 @@ report_json() {
         running="$(docker inspect -f '{{.State.Running}}' wg-easy 2>/dev/null)"
         if [[ "$running" == "true" ]]; then wg_running=1; else wg_running=0; fi
     fi
-    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s","disk_percent":%d,"wg_running":%d}' \
+    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s","disk_percent":%d,"wg_running":%d,"reboot_required":%d,"reboot_since":%d,"os_id":"%s","os_version":"%s"}' \
         "$(report_machine_id)" "$(hostname | tr -cd 'A-Za-z0-9.-')" "$(app_version)" "$wg" \
         "$(report_accounts)" "${peers:-0}" "${up:-0}" "${rx:-0}" "${tx:-0}" \
-        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")" "${disk:--1}" "$wg_running"
+        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")" "${disk:--1}" "$wg_running" "$reboot" "${reboot_since:-0}" "$os_id" "$os_version"
 }
 
 report_summary() {
@@ -269,6 +276,10 @@ send_report() {
 report_apply_actions() {
     report_run_commands "$1"
     report_wg_update "$1"
+    # Sauvegarde quotidienne demandée par la console : envoyée, sans copie gardée sur la machine
+    if grep -q '"wg_backup"[[:space:]]*:[[:space:]]*"due"' <<< "$1"; then
+        remote_backup_wg --upload-only >/dev/null 2>&1 || log_msg WARN "sauvegarde quotidienne vers la console impossible"
+    fi
 }
 
 # Attend (60 s au plus) que WireGuard réponde dans le container : démarré ne veut pas dire prêt
@@ -326,6 +337,8 @@ report_run_commands() {
             storage) output="$(remote_storage 2>&1)"; rc=0 ;;
             update_system) output="$(remote_update_system 2>&1)"; rc=$? ;;
             reboot) output="$(remote_reboot 2>&1)"; rc=$? ;;
+            speedtest) output="$(remote_speedtest 2>&1)"; rc=$? ;;
+            restore_wg) output="$(remote_restore_wg "$id" 2>&1)"; rc=$? ;;
             *) output="Commande inconnue de cette version du script : $cmd"; rc=1 ;;
         esac
         log_msg INFO "commande console $id ($cmd) : code $rc"
@@ -372,23 +385,50 @@ remote_restart_wg() {
     return "$rc"
 }
 
+# curl vers la console avec le jeton du client, passé par un descripteur (invisible dans la liste des processus)
+console_curl() {
+    curl -K <(printf 'header = "Authorization: token %s"\n' "$(read_config token)") -fsS "$@"
+}
+
+# Envoie une archive à la console, qui la garde chiffrée (restaurable sur une autre machine du client)
+wg_backup_upload() {
+    local file="$1" account="$2"
+    [[ -n "$DIST_URL" ]] && url_is_safe "$DIST_URL" || return 1
+    console_curl -m 120 -o /dev/null -H 'Content-Type: application/octet-stream' --data-binary "@$file" \
+        "$DIST_URL/api/wg-backups?machine_id=$(report_machine_id)&account=$account"
+}
+
 # Sauvegarde du volume de wg-easy pour chaque compte qui l'héberge (mêmes fichiers
-# que la sauvegarde faite avant une mise à jour). L'archive reste sur la machine.
+# que la sauvegarde faite avant une mise à jour), puis copie vers la console.
+# --upload-only : sauvegarde quotidienne, aucune archive gardée sur la machine.
 remote_backup_wg() {
-    local u home file owner found=0 rc=0
+    local u home file owner found=0 rc=0 upload_only=0 sent
+    [[ "${1:-}" == "--upload-only" ]] && upload_only=1
     while read -r u; do
         home="$(user_home "$u")"
         [[ -f "$home/docker-wireguard/docker-compose.yml" ]] || continue
         wg_set_paths "$home"
         docker volume inspect "$(wg_volume)" >/dev/null 2>&1 || continue
         found=1
+        if (( upload_only )); then
+            file="$(mktemp --suffix=.tar.gz)" || return 1
+            if wg_volume_backup "$(wg_volume)" "$(wg_image)" "$file" && wg_backup_upload "$file" "$u"; then
+                echo "$u : sauvegarde envoyée à la console"
+            else
+                echo "$u : sauvegarde ou envoi impossible"; rc=1
+            fi
+            rm -f "$file"
+            continue
+        fi
         owner="$(stat -c %U "$DOCKER_WG_DIR" 2>/dev/null || echo root)"
         mkdir -p "$WG_BACKUP_DIR" && chmod 700 "$WG_BACKUP_DIR"
         file="$WG_BACKUP_DIR/wg-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
         if wg_volume_backup "$(wg_volume)" "$(wg_image)" "$file"; then
             chmod 600 "$file"; cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
             chown -R "$owner:" "$WG_BACKUP_DIR"
-            echo "$u : sauvegarde créée, $(basename "$file") ($(du -h "$file" | cut -f1))"
+            sent="copie envoyée à la console"
+            wg_backup_upload "$file" "$u" || { sent="⚠️  copie vers la console impossible"; rc=1; }
+            echo "$u : sauvegarde créée, $(basename "$file") ($(du -h "$file" | cut -f1)), $sent"
         else
             echo "$u : sauvegarde impossible"
             rc=1
@@ -430,6 +470,92 @@ remote_reboot() {
     fi
     echo "Redémarrage impossible."
     return 1
+}
+
+# Restaure une sauvegarde wg-easy choisie dans la console (de cette machine ou d'une autre du même client).
+# L'état actuel est sauvegardé avant ; le compte d'origine est repris s'il existe ici, sinon le premier compte wg-easy.
+remote_restore_wg() {
+    local id="$1" tmp headers account sha u home target="" first=""
+    tmp="$(mktemp -d)" || return 1
+    if ! console_curl -m 120 -D "$tmp/headers" -o "$tmp/backup.tar.gz" "$DIST_URL/api/commands/$id/payload"; then
+        echo "Sauvegarde introuvable sur la console."; rm -rf "$tmp"; return 1
+    fi
+    headers="$(tr -d '\r' < "$tmp/headers")"
+    account="$(sed -n 's/^[Xx]-[Aa]ccount:[[:space:]]*\([a-z0-9_-]*\).*/\1/p' <<< "$headers" | tail -n1)"
+    sha="$(sed -n 's/^[Xx]-[Ss]ha256:[[:space:]]*\([0-9a-f]*\).*/\1/p' <<< "$headers" | tail -n1)"
+    if [[ -z "$sha" || "$sha" != "$(sha256sum "$tmp/backup.tar.gz" | cut -d' ' -f1)" ]] \
+        || ! tar tzf "$tmp/backup.tar.gz" >/dev/null 2>&1; then
+        echo "Archive reçue incomplète ou altérée : rien n'a été modifié."; rm -rf "$tmp"; return 1
+    fi
+    while read -r u; do
+        [[ -f "$(user_home "$u")/docker-wireguard/docker-compose.yml" ]] || continue
+        [[ -z "$first" ]] && first="$u"
+        [[ "$u" == "$account" ]] && target="$u"
+    done < <(list_login_accounts)
+    target="${target:-$first}"
+    if [[ -z "$target" ]]; then
+        echo "wg-easy n'est configuré pour aucun compte : lancez d'abord la configuration initiale"
+        echo "(gestionnaire WireGuard du compte → Configuration initiale), puis relancez la restauration."
+        rm -rf "$tmp"; return 1
+    fi
+    home="$(user_home "$target")"
+    wg_set_paths "$home"
+    echo "== $target : sauvegarde de l'état actuel"
+    remote_backup_wg_one "$target" || echo "(rien à sauvegarder : volume absent)"
+    echo "== $target : restauration (sauvegarde du compte « ${account:-?} »)"
+    if compose stop >/dev/null 2>&1; compose up --no-start >/dev/null 2>&1 \
+        && wg_volume_restore "$(wg_volume)" "$(wg_image)" "$tmp/backup.tar.gz" && compose up -d >/dev/null 2>&1; then
+        rm -rf "$tmp"
+        wg_wait_online || { echo "Restaurée, mais WireGuard ne répond pas encore dans le container."; return 1; }
+        log_msg INFO "sauvegarde wg-easy restaurée depuis la console ($target)"
+        echo "Sauvegarde restaurée, wg-easy relancé : $(wg_status)."
+        echo "Sur une nouvelle machine, vérifiez dans l'interface wg-easy l'adresse publique (Host) et le port :"
+        echo "ce sont ceux de l'ancienne machine tant que vous ne les changez pas."
+        return 0
+    fi
+    rm -rf "$tmp"
+    compose up -d >/dev/null 2>&1
+    echo "La restauration a échoué. L'état précédent est sauvegardé dans $WG_BACKUP_DIR."
+    return 1
+}
+
+# Sauvegarde locale du volume d'un compte (chemins déjà réglés par wg_set_paths)
+remote_backup_wg_one() {
+    local owner file
+    docker volume inspect "$(wg_volume)" >/dev/null 2>&1 || return 1
+    owner="$(stat -c %U "$DOCKER_WG_DIR" 2>/dev/null || echo root)"
+    mkdir -p "$WG_BACKUP_DIR" && chmod 700 "$WG_BACKUP_DIR"
+    file="$WG_BACKUP_DIR/wg-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+    wg_volume_backup "$(wg_volume)" "$(wg_image)" "$file" || return 1
+    chmod 600 "$file"; cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
+    chown -R "$owner:" "$WG_BACKUP_DIR"
+    echo "$(basename "$file") ($(du -h "$file" | cut -f1))"
+}
+
+# Débit et latence entre la machine et la console. La dernière ligne est lue par la console.
+remote_speedtest() {
+    local tmp down down_bytes up up_rate connect ping_ms ping_line
+    tmp="$(mktemp)" || return 1
+    read -r down_bytes down connect < <(console_curl -m 120 -o /dev/null \
+        -w '%{size_download} %{speed_download} %{time_connect}\n' "$DIST_URL/api/speedtest" 2>/dev/null)
+    if [[ -z "$down_bytes" || "${down_bytes%.*}" == "0" ]]; then
+        echo "Téléchargement depuis la console impossible."; rm -f "$tmp"; return 1
+    fi
+    head -c "${down_bytes%.*}" /dev/urandom > "$tmp"
+    up_rate="$(console_curl -m 120 -o /dev/null -w '%{speed_upload}\n' \
+        -H 'Content-Type: application/octet-stream' --data-binary "@$tmp" "$DIST_URL/api/speedtest" 2>/dev/null)"
+    rm -f "$tmp"
+    down="$(awk -v b="$down" 'BEGIN { printf "%d", b * 8 / 1000 }')"
+    up="$(awk -v b="${up_rate:-0}" 'BEGIN { printf "%d", b * 8 / 1000 }')"
+    ping_ms="$(awk -v s="${connect:-0}" 'BEGIN { printf "%.1f", s * 1000 }')"
+    echo "Réception depuis la console : $((down / 1000)) Mbit/s ($(( ${down_bytes%.*} / 1048576 )) Mo)"
+    echo "Envoi vers la console : $((up / 1000)) Mbit/s"
+    echo "Connexion à la console : $ping_ms ms"
+    if has_cmd ping; then
+        ping_line="$(ping -c 4 -q 1.1.1.1 2>/dev/null | tail -n1)"
+        [[ -n "$ping_line" ]] && echo "Ping vers 1.1.1.1 : ${ping_line#*= }"
+    fi
+    echo "SPEEDTEST down_kbps=$down up_kbps=$up ping_ms=$ping_ms"
 }
 
 # Occupation du disque, pour comprendre une alerte de disque plein

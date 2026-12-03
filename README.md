@@ -52,8 +52,9 @@ automatiquement à sa connexion.
 - **Réseau** : IP fixe ou DHCP (ifupdown), redémarrage du réseau
 - **SSH** : clés autorisées par compte, port, connexion root, authentification
   par mot de passe (refusée tant qu'aucune clé n'existe), service
-- **Pare-feu et sécurité** : UFW préconfiguré (SSH + WireGuard), Fail2ban pour SSH,
-  mises à jour de sécurité automatiques
+- **Pare-feu et sécurité** : UFW préconfiguré (SSH + WireGuard), Fail2ban pour SSH et pour
+  l'interface web de wg-easy (wg-easy 15 ou plus récent ; derrière un reverse proxy installé sur la
+  machine, réglez `TRUSTED_PROXIES`), mises à jour de sécurité automatiques
 - **Alimentation** : redémarrage/arrêt immédiat ou programmé (dans X minutes,
   à une heure, à une date)
 
@@ -68,6 +69,15 @@ automatiquement à sa connexion.
 - Changement des ports web et WireGuard
 - Sauvegarde et restauration des clients et réglages (10 dernières conservées
   dans `~/docker-wireguard/backups/`)
+
+## Avec la console
+
+Toutes les 15 minutes, la machine envoie son rapport à la console. Il contient aussi le redémarrage en
+attente et le système (`/etc/os-release`). La machine reçoit en retour ses consignes : mise à jour de
+wg-easy, commandes à distance et sauvegarde quotidienne du volume wg-easy. Cette sauvegarde est envoyée
+à la console, qui la garde chiffrée. Commandes disponibles : redémarrer ou sauvegarder wg-easy,
+diagnostic, occupation du disque, test de débit, mise à jour du système, redémarrage, restauration
+d'une sauvegarde.
 
 ## Fichiers
 
