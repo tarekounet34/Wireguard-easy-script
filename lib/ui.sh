@@ -26,8 +26,10 @@ _ui_size() {
     local lines cols
     lines="$(tput lines 2>/dev/null || echo 24)"
     cols="$(tput cols 2>/dev/null || echo 80)"
-    UI_H=$(( lines - 4 )); (( UI_H > 32 )) && UI_H=32; (( UI_H < 12 )) && UI_H=12
-    UI_W=$(( cols - 8 ));  (( UI_W > 90 )) && UI_W=90; (( UI_W < 50 )) && UI_W=50
+    UI_H=$(( lines - 3 )); (( UI_H > 32 )) && UI_H=32; (( UI_H < 10 )) && UI_H=10
+    # 90 colonnes au plus ; sur un écran étroit (client SSH mobile), presque toute la largeur
+    UI_W=$(( cols - 8 ));  (( UI_W > 90 )) && UI_W=90
+    (( UI_W < 50 )) && UI_W=$(( cols - 2 < 50 ? cols - 2 : 50 ))
 }
 
 # Appel whiptail : le résultat (stderr de whiptail) est renvoyé sur stdout
@@ -35,7 +37,35 @@ _wt() {
     whiptail --backtitle "$UI_BACKTITLE" "$@" 3>&1 1>&2 2>&3
 }
 
-_ui_lines() { printf '%b\n' "$1" | wc -l; }
+# Lignes occupées par un texte dans une boîte, retours à la ligne automatiques compris
+# (marge de 6 colonnes : bordures, et coupure aux espaces de whiptail)
+_ui_lines() {
+    # Coupure aux espaces comme whiptail, sur la largeur utile (boîte moins bordures et marges).
+    # length() de mawk compte les octets : les accents surestiment un peu, jamais l'inverse.
+    printf '%b\n' "$1" | awk -v w=$(( UI_W - 4 )) '
+        {
+            n++; match($0, /^ */); len = RLENGTH
+            for (i = 1; i <= NF; i++) {
+                l = length($i)
+                if (len > 0 && len + 1 + l > w) { n++; len = 0 }
+                len += (len > 0 ? 1 : 0) + l
+                while (len > w) { n++; len -= w }   # mot plus long que la ligne
+            }
+        }
+        END { print n + 0 }'
+}
+
+# Hauteur de boîte limitée à l'écran
+_ui_fit() { echo $(( $1 > UI_H ? UI_H : $1 )); }
+
+# Hauteur et nombre de lignes visibles d'une liste (menu, cases à cocher) :
+# la boîte s'ajuste au contenu, la liste défile seulement si l'écran est trop petit
+_ui_list_size() {
+    local text_h="$1" count="$2"
+    UI_BOX_H="$(_ui_fit $(( text_h + count + 7 )))"
+    UI_LIST_H=$(( UI_BOX_H - text_h - 7 ))
+    (( UI_LIST_H < 3 )) && UI_LIST_H=3
+}
 
 # En mode texte, tout l'affichage va sur stderr : stdout est réservé au résultat
 _ui_header() {
@@ -57,12 +87,9 @@ ui_menu() {
     local title="$1" text="$2"; shift 2
     if (( UI_WHIPTAIL )); then
         _ui_size
-        local count=$(( $# / 2 ))
-        local list_h=$(( UI_H - 8 - $(_ui_lines "$text") ))
-        (( list_h > count )) && list_h=$count
-        (( list_h < 3 )) && list_h=3
+        _ui_list_size "$(_ui_lines "$text")" $(( $# / 2 ))
         _wt --title " $title " --ok-button "Valider" --cancel-button "Retour" \
-            --menu "$text" "$UI_H" "$UI_W" "$list_h" "$@"
+            --menu "$text" "$UI_BOX_H" "$UI_W" "$UI_LIST_H" "$@"
         return
     fi
     _ui_header "$title" "$text"
@@ -88,7 +115,7 @@ ui_yesno() {
         local opts=(--yes-button "Oui" --no-button "Non")
         [[ "$default" == "non" ]] && opts+=(--defaultno)
         whiptail --backtitle "$UI_BACKTITLE" --title " $title " "${opts[@]}" \
-            --yesno "$text" "$UI_H" "$UI_W" >&2
+            --yesno "$text" "$(_ui_fit $(( $(_ui_lines "$text") + 7 )))" "$UI_W" >&2
         return
     fi
     _ui_header "$title" "$text"
@@ -106,7 +133,7 @@ ui_input() {
     if (( UI_WHIPTAIL )); then
         _ui_size
         _wt --title " $title " --ok-button "Valider" --cancel-button "Annuler" \
-            --inputbox "$text" 12 "$UI_W" "$default"
+            --inputbox "$text" "$(_ui_fit $(( $(_ui_lines "$text") + 7 )))" "$UI_W" "$default"
         return
     fi
     _ui_header "$title" "$text"
@@ -121,7 +148,7 @@ ui_password() {
     if (( UI_WHIPTAIL )); then
         _ui_size
         _wt --title " $title " --ok-button "Valider" --cancel-button "Annuler" \
-            --passwordbox "$text" 10 "$UI_W"
+            --passwordbox "$text" "$(_ui_fit $(( $(_ui_lines "$text") + 7 )))" "$UI_W"
         return
     fi
     _ui_header "$title" "$text"
@@ -136,13 +163,10 @@ ui_checklist() {
     local title="$1" text="$2"; shift 2
     if (( UI_WHIPTAIL )); then
         _ui_size
-        local count=$(( $# / 3 ))
-        local list_h=$(( UI_H - 8 - $(_ui_lines "$text") ))
-        (( list_h > count )) && list_h=$count
-        (( list_h < 3 )) && list_h=3
+        _ui_list_size "$(_ui_lines "$text")" $(( $# / 3 ))
         local out
         out="$(_wt --title " $title " --separate-output --ok-button "Valider" --cancel-button "Annuler" \
-            --checklist "$text" "$UI_H" "$UI_W" "$list_h" "$@")" || return 1
+            --checklist "$text" "$UI_BOX_H" "$UI_W" "$UI_LIST_H" "$@")" || return 1
         [[ -n "$out" ]] && printf '%s\n' "$out"
         return 0
     fi
@@ -163,8 +187,7 @@ ui_msg() {
     local title="$1" text="$2"
     if (( UI_WHIPTAIL )); then
         _ui_size
-        local h=$(( $(_ui_lines "$text") + 7 ))
-        (( h > UI_H )) && h=$UI_H
+        local h; h="$(_ui_fit $(( $(_ui_lines "$text") + 7 )))"
         whiptail --backtitle "$UI_BACKTITLE" --title " $title " --ok-button "OK" \
             --scrolltext --msgbox "$text" "$h" "$UI_W" >&2
         return 0

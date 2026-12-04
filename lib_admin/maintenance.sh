@@ -5,10 +5,10 @@ maintenance_menu() {
     local choice upgradable
     while true; do
         upgradable="$(apt list --upgradable 2>/dev/null | grep -c upgradable)"
-        choice="$(ui_menu "Système" "Paquets à mettre à jour (dernier apt update) : $upgradable$( [[ -f /var/run/reboot-required ]] && echo '\n⚠️  Redémarrage requis')" \
-            update   "⬆️  Mettre à jour le système" \
+        choice="$(ui_menu "Système" "Paquets à mettre à jour (dernier apt update) : $upgradable$( [[ -f /var/run/reboot-required ]] && echo '\n❗ Redémarrage requis')" \
+            update   "🔼 Mettre à jour le système" \
             clean    "🧹 Nettoyer (paquets et images Docker inutilisés)" \
-            hostname "🏷️  Changer le nom de la machine" \
+            hostname "📛 Changer le nom de la machine" \
             token    "🔑 Accès aux mises à jour ($(token_status))" \
             log     "📜 Journal du script")" || return 0
         case "$choice" in
@@ -113,7 +113,7 @@ Rapport toutes les 15 min : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/n
             set    "🔑 Enregistrer / remplacer le jeton" \
             test   "🧪 Tester l'accès" \
             report "📤 Envoyer le rapport maintenant" \
-            remove "🗑️  Supprimer le jeton")" || return 0
+            remove "❌ Supprimer le jeton")" || return 0
         case "$choice" in
             server)
                 server="$(ui_input "Serveur de distribution" "Adresse du serveur (ex. https://wg.mondomaine.fr).\nLaisser vide pour télécharger directement depuis GitHub." "$DIST_URL")" || continue
@@ -126,7 +126,7 @@ Rapport toutes les 15 min : $(systemctl is-enabled "$REPORT_UNIT.timer" 2>/dev/n
                     ui_error "Serveur" "Adresse refusée : le jeton circulerait en clair sur Internet.\nUtilisez une adresse en https://. Le HTTP n'est accepté que sur un réseau privé (tests)."
                     continue
                 fi
-                if [[ "$server" == http://* ]] && ! ui_yesno "Serveur" "⚠️  Adresse en HTTP non chiffré : le jeton circulera en clair.
+                if [[ "$server" == http://* ]] && ! ui_yesno "Serveur" "❗ Adresse en HTTP non chiffré : le jeton circulera en clair.
 À réserver aux tests sur votre réseau local.
 
 Continuer ?"; then
@@ -310,6 +310,7 @@ report_wg_update() {
         log_msg INFO "consigne console wg-easy $target ($u) : $WG_UPDATE_RESULT"
     done < <(list_login_accounts)
     wg_wait_online
+    fail2ban_wg_refresh   # nouveau container : nouveau journal à surveiller
     [[ -n "$WG_UPDATE_RESULT" ]] && send_report --no-actions
     WG_UPDATE_RESULT=""
 }
@@ -427,7 +428,7 @@ remote_backup_wg() {
             chmod 600 "$file"; cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
             chown -R "$owner:" "$WG_BACKUP_DIR"
             sent="copie envoyée à la console"
-            wg_backup_upload "$file" "$u" || { sent="⚠️  copie vers la console impossible"; rc=1; }
+            wg_backup_upload "$file" "$u" || { sent="❗ copie vers la console impossible"; rc=1; }
             echo "$u : sauvegarde créée, $(basename "$file") ($(du -h "$file" | cut -f1)), $sent"
         else
             echo "$u : sauvegarde impossible"
@@ -457,7 +458,7 @@ remote_update_system() {
     tail -n 40 "$log"
     rm -f "$log"
     if [[ -f /var/run/reboot-required ]]; then
-        echo; echo "⚠️  Redémarrage nécessaire pour terminer la mise à jour."
+        echo; echo "❗ Redémarrage nécessaire pour terminer la mise à jour."
     fi
     return "$rc"
 }
@@ -501,10 +502,16 @@ remote_restore_wg() {
     home="$(user_home "$target")"
     wg_set_paths "$home"
     echo "== $target : sauvegarde de l'état actuel"
-    remote_backup_wg_one "$target" || echo "(rien à sauvegarder : volume absent)"
+    REMOTE_LAST_BACKUP=""
+    if ! docker volume inspect "$(wg_volume)" >/dev/null 2>&1; then
+        echo "(rien à sauvegarder : volume absent)"
+    elif ! remote_backup_wg_one; then
+        # Sans copie de l'état actuel, un échec de restauration perdrait les clients : on s'arrête
+        echo "Sauvegarde de l'état actuel impossible (disque plein ?) : rien n'a été modifié."
+        rm -rf "$tmp"; return 1
+    fi
     echo "== $target : restauration (sauvegarde du compte « ${account:-?} »)"
-    if compose stop >/dev/null 2>&1; compose up --no-start >/dev/null 2>&1 \
-        && wg_volume_restore "$(wg_volume)" "$(wg_image)" "$tmp/backup.tar.gz" && compose up -d >/dev/null 2>&1; then
+    if _wg_do_restore "$(wg_volume)" "$(wg_image)" "$tmp/backup.tar.gz" >/dev/null 2>&1; then
         rm -rf "$tmp"
         wg_wait_online || { echo "Restaurée, mais WireGuard ne répond pas encore dans le container."; return 1; }
         log_msg INFO "sauvegarde wg-easy restaurée depuis la console ($target)"
@@ -514,12 +521,18 @@ remote_restore_wg() {
         return 0
     fi
     rm -rf "$tmp"
-    compose up -d >/dev/null 2>&1
-    echo "La restauration a échoué. L'état précédent est sauvegardé dans $WG_BACKUP_DIR."
+    if [[ -n "$REMOTE_LAST_BACKUP" ]] && _wg_do_restore "$(wg_volume)" "$(wg_image)" "$REMOTE_LAST_BACKUP" >/dev/null 2>&1; then
+        log_msg ERROR "restauration depuis la console échouée ($target), état précédent remis"
+        echo "La restauration a échoué : l'état précédent a été remis en place."
+    else
+        compose up -d >/dev/null 2>&1
+        echo "La restauration a échoué. L'état précédent est sauvegardé dans $WG_BACKUP_DIR."
+    fi
     return 1
 }
 
-# Sauvegarde locale du volume d'un compte (chemins déjà réglés par wg_set_paths)
+# Sauvegarde locale du volume d'un compte (chemins déjà réglés par wg_set_paths).
+# Le chemin de l'archive est gardé dans REMOTE_LAST_BACKUP.
 remote_backup_wg_one() {
     local owner file
     docker volume inspect "$(wg_volume)" >/dev/null 2>&1 || return 1
@@ -529,6 +542,7 @@ remote_backup_wg_one() {
     wg_volume_backup "$(wg_volume)" "$(wg_image)" "$file" || return 1
     chmod 600 "$file"; cp "$DOCKER_COMPOSE_FILE" "${file%.tar.gz}.compose.yml"
     chown -R "$owner:" "$WG_BACKUP_DIR"
+    REMOTE_LAST_BACKUP="$file"
     echo "$(basename "$file") ($(du -h "$file" | cut -f1))"
 }
 

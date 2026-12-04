@@ -57,7 +57,7 @@ docker_admin_menu() {
     while true; do
         choice="$(ui_menu "Docker et WireGuard" "$(docker_status_text)" \
             install "📦 Installer / réparer Docker" \
-            reset   "♻️  Réinitialiser WireGuard (RAZ)" \
+            reset   "🧨 Réinitialiser WireGuard (RAZ)" \
             ps      "📋 Containers en cours")" || return 0
         case "$choice" in
             install) install_docker ;;
@@ -108,7 +108,7 @@ reset_user_docker_wireguard() {
         fi
     fi
 
-    confirm="$(ui_input "$title" "⚠️  Seront supprimés définitivement :\n  • les containers wg-easy et le volume $WG_RESET_VOLUME (clients, clés)\n  • les docker-compose.yml de : ${dirs[*]:-aucun}\n\nTapez RAZ WIREGUARD pour confirmer :")" || return 0
+    confirm="$(ui_input "$title" "Tapez RAZ WIREGUARD pour confirmer.\n\n❗ Seront supprimés définitivement :\n  • les containers wg-easy et le volume $WG_RESET_VOLUME (clients, clés)\n  • les docker-compose.yml de : ${dirs[*]:-aucun}")" || return 0
     if [[ "$confirm" != "RAZ WIREGUARD" ]]; then
         ui_msg "$title" "Confirmation incorrecte : opération annulée."
         return 0

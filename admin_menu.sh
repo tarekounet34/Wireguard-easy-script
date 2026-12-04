@@ -8,7 +8,10 @@ cd "$SCRIPT_DIR" || exit 1
 
 if [[ $EUID -ne 0 ]]; then
     if command -v sudo >/dev/null 2>&1; then
-        exec sudo WG_SKIP_UPDATE="${WG_SKIP_UPDATE:-0}" bash "$SCRIPT_DIR/admin_menu.sh" "$@"
+        # sudo efface l'environnement : on garde les variables du premier lancement.
+        # --preserve-env plutôt que VAR=valeur : le jeton n'apparaît pas dans la liste des processus.
+        export WG_SKIP_UPDATE="${WG_SKIP_UPDATE:-0}"
+        exec sudo --preserve-env=WG_SKIP_UPDATE,WG_DIST_URL,WG_GITHUB_TOKEN bash "$SCRIPT_DIR/admin_menu.sh" "$@"
     fi
     echo "❌ Ce script doit être lancé en root."
     exit 1
@@ -69,8 +72,8 @@ fetch_url() {
     [[ "$1" == "$RAW_BASE_URL"/* || ( -n "$DIST_URL" && "$1" == "$DIST_URL"/* ) ]] && url_is_safe "$DIST_URL" && token="$(github_token)"
     if command -v curl >/dev/null 2>&1; then
         # Le jeton passe par stdin (-K -) : il n'apparaît pas dans la liste des processus
-        { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"
-' "$token"; }             | curl -K - -fsSL --proto-redir =https --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
+        { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"\n' "$token"; } \
+            | curl -K - -fsSL --proto-redir =https --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
         wget -qO- --timeout=10 --tries=1 ${token:+--header="Authorization: token $token"} "$1" 2>/dev/null
     else
@@ -189,6 +192,7 @@ bootstrap "$@"
 
 # Rapport quotidien (timer systemd) : pas d'interface
 if [[ "${1:-}" == "--report" ]]; then
+    fail2ban_wg_refresh
     send_report
     exit $?
 fi

@@ -40,7 +40,7 @@ network_menu() {
             static   "📌 Configurer une IP fixe" \
             dhcp     "🔁 Passer en DHCP" \
             restart  "🔄 Redémarrer le réseau" \
-            hostname "🏷️  Changer le nom de la machine")" || return 0
+            hostname "📛 Changer le nom de la machine")" || return 0
         case "$choice" in
             static)   network_configure_static ;;
             dhcp)     network_configure_dhcp ;;
@@ -95,7 +95,7 @@ network_configure_static() {
         local d ok=1; for d in $dns; do validate_ip "$d" || ok=0; done
         (( ok )) && [[ -n "$dns" ]] && break; ui_error "$title" "DNS invalide : $dns"; done
 
-    ui_yesno "$title" "Interface : $iface\nIP : $ip/$cidr ($(cidr_to_netmask "$cidr"))\nPasserelle : $gw\nDNS : $dns\n\n⚠️  Si vous êtes connecté par l'ancienne IP, la connexion sera coupée après le redémarrage du réseau.\n\nAppliquer ?" || return 0
+    ui_yesno "$title" "Interface : $iface\nIP : $ip/$cidr ($(cidr_to_netmask "$cidr"))\nPasserelle : $gw\nDNS : $dns\n\n❗ Si vous êtes connecté par l'ancienne IP, la connexion sera coupée après le redémarrage du réseau.\n\nAppliquer ?" || return 0
 
     _network_write_stanza "$iface" <<EOF || { ui_error "$title" "Échec de l'écriture de $INTERFACES_FILE"; return 1; }
 iface $iface inet static
@@ -106,8 +106,7 @@ EOF
     # dns-nameservers n'est appliqué que si le paquet resolvconf est présent
     if ! has_cmd resolvconf && [[ ! -L /etc/resolv.conf ]]; then
         cp /etc/resolv.conf "/etc/resolv.conf.backup-$(date +%Y%m%d-%H%M%S)" 2>/dev/null
-        printf 'nameserver %s
-' $dns > /etc/resolv.conf
+        printf 'nameserver %s\n' $dns > /etc/resolv.conf
     fi
     _network_after_change "$ip"
 }

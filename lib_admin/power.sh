@@ -31,10 +31,10 @@ power_menu() {
     while true; do
         choice="$(ui_menu "Alimentation" "$(echo -e "$(power_scheduled_text)")" \
             reboot        "🔄 Redémarrer maintenant" \
-            shutdown      "⏻  Arrêter maintenant" \
+            shutdown      "💤 Arrêter maintenant" \
             sched_reboot  "⏰ Programmer un redémarrage" \
             sched_halt    "⏰ Programmer un arrêt" \
-            cancel        "✖️  Annuler les programmations")" || return 0
+            cancel        "❌ Annuler les programmations")" || return 0
         case "$choice" in
             reboot)       power_now reboot ;;
             shutdown)     power_now poweroff ;;

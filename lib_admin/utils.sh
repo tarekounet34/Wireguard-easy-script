@@ -7,9 +7,10 @@ admin_init() {
     ui_init
     log_msg INFO "ouverture du menu d'administration"
     check_and_install_docker
+    fail2ban_wg_refresh
     if [[ -n "$DIST_URL" ]]; then
         report_timer_install
-        send_report >/dev/null 2>&1   # rapide (10 s max) : l'état affiché est à jour
+        send_report --no-actions >/dev/null 2>&1   # 10 s max ; les commandes de la console restent au minuteur
     fi
 }
 
@@ -31,7 +32,7 @@ admin_main_menu() {
             system   "🔄 Système (mises à jour, nom de la machine, journal)" \
             network  "🌐 Réseau" \
             ssh      "🔐 SSH et clés" \
-            security "🛡️  Pare-feu et sécurité" \
+            security "🔒 Pare-feu et sécurité" \
             power    "⚡ Alimentation" \
             quit     "🚪 Quitter")" || choice="quit"
         case "$choice" in

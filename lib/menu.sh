@@ -48,24 +48,24 @@ main_menu() {
     while true; do
         items=()
         if ! wg_is_configured; then
-            items+=(init "🛠️  Configuration initiale")
+            items+=(init "🔧 Configuration initiale")
         else
             running=0; [[ "$(wg_status)" == "running" ]] && running=1
             if (( running )); then
-                items+=(stop "⏹️  Arrêter le service" restart "🔄 Redémarrer le service")
+                items+=(stop "🛑 Arrêter le service" restart "🔄 Redémarrer le service")
             else
-                items+=(start "▶️  Démarrer le service")
+                items+=(start "🟢 Démarrer le service")
             fi
             update_flag=""
             if [[ -n "$WG_REMOTE_VERSION" ]] && version_gt "$WG_REMOTE_VERSION" "$(wg_local_version)"; then
                 update_flag="  ⚡ $WG_REMOTE_VERSION disponible"
             fi
-            items+=(update "⬆️  Mettre à jour le container$update_flag"
+            items+=(update "🔼 Mettre à jour le container$update_flag"
                     test   "🌐 Tester l'accès / afficher l'adresse"
                     logs   "📜 Voir les journaux"
                     ports  "🔌 Changer les ports"
                     backup "💾 Sauvegarder les clients et réglages"
-                    restore "♻️  Restaurer une sauvegarde")
+                    restore "📥 Restaurer une sauvegarde")
         fi
         items+=(changelog "📋 Nouveautés du script" quit "🚪 Quitter")
 

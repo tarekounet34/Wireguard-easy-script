@@ -59,8 +59,8 @@ fetch_url() {
     [[ "$1" == "$RAW_BASE_URL"/* || ( -n "$DIST_URL" && "$1" == "$DIST_URL"/* ) ]] && url_is_safe "$DIST_URL" && token="$(github_token)"
     if command -v curl >/dev/null 2>&1; then
         # Le jeton passe par stdin (-K -) : il n'apparaît pas dans la liste des processus
-        { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"
-' "$token"; }             | curl -K - -fsSL --proto-redir =https --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
+        { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"\n' "$token"; } \
+            | curl -K - -fsSL --proto-redir =https --connect-timeout 5 --max-time 30 "$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
         wget -qO- --timeout=10 --tries=1 ${token:+--header="Authorization: token $token"} "$1" 2>/dev/null
     else

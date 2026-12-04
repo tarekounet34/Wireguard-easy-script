@@ -67,7 +67,7 @@ ufw_configure() {
   • autoriser SSH : ${ssh_ports[*]}/tcp
   • autoriser WireGuard : ${wg_ports[*]:-aucun port détecté}/udp
 
-ℹ️  Les ports publiés par Docker (interface web wg-easy comprise) passent
+💡 Les ports publiés par Docker (interface web wg-easy comprise) passent
 avant UFW : leur exposition dépend de votre box, pas de ce pare-feu.
 
 Les règles existantes sont conservées. Continuer ?" oui || return 0
@@ -134,6 +134,19 @@ FAIL2BAN_WG_FILTER="/etc/fail2ban/filter.d/wireguard-easy-web.conf"
 FAIL2BAN_WG_JAIL="/etc/fail2ban/jail.d/wireguard-easy-web.local"
 
 fail2ban_wg_active() { [[ -f "$FAIL2BAN_WG_JAIL" ]] && fail2ban_active; }
+
+# Fail2ban ne développe le joker du logpath qu'au démarrage de la prison : après la recréation
+# du container (mise à jour de wg-easy), son nouveau journal n'est pas surveillé. On recharge la
+# prison si besoin (rapport toutes les 15 min, ouverture du menu, mise à jour par la console).
+fail2ban_wg_refresh() {
+    local log
+    fail2ban_wg_active || return 0
+    log="$(docker inspect -f '{{.LogPath}}' "$WG_CONTAINER" 2>/dev/null)"
+    [[ -n "$log" ]] || return 0
+    fail2ban-client get wireguard-easy-web logpath 2>/dev/null | grep -qF "$log" && return 0
+    fail2ban-client reload wireguard-easy-web >/dev/null 2>&1 \
+        && log_msg INFO "Fail2ban : journal du nouveau container wg-easy surveillé"
+}
 
 _fail2ban_wg_install() {
     apt_install fail2ban || return 1

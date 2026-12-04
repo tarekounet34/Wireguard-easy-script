@@ -40,18 +40,18 @@ user_actions_menu() {
     while is_human_user "$u"; do
         lock_label="🔒 Verrouiller le compte"
         passwd -S "$u" 2>/dev/null | awk '{exit $2 != "L"}' && lock_label="🔓 Déverrouiller le compte"
-        local auto_label="▶️  Activer le lancement auto du gestionnaire WireGuard"
-        user_autostart_enabled "$u" && auto_label="⏹️  Désactiver le lancement auto du gestionnaire WireGuard"
+        local auto_label="🟢 Activer le lancement auto du gestionnaire WireGuard"
+        user_autostart_enabled "$u" && auto_label="🔴 Désactiver le lancement auto du gestionnaire WireGuard"
         choice="$(ui_menu "Compte $u" "$(user_summary "$u")" \
-            info     "ℹ️  Informations" \
+            info     "🔎 Informations" \
             password "🔑 Changer le mot de passe" \
             groups   "👥 Groupes" \
             lock     "$lock_label" \
             expiry   "⏳ Expiration du mot de passe" \
-            sshkeys  "🗝️  Clés SSH" \
+            sshkeys  "🔏 Clés SSH" \
             install  "📦 Installer / réinstaller le gestionnaire WireGuard" \
             autostart "$auto_label" \
-            delete   "🗑️  Supprimer le compte")" || return 0
+            delete   "❌ Supprimer le compte")" || return 0
         case "$choice" in
             info)      user_info "$u" ;;
             password)  user_set_password "$u" ;;
@@ -210,7 +210,7 @@ user_info() {
 user_delete() {
     local u="$1" confirm home
     home="$(user_home "$u")"
-    confirm="$(ui_input "Supprimer $u" "⚠️  Le compte $u et TOUT son dossier ($home) seront supprimés définitivement.\n\nTapez le nom du compte pour confirmer :")" || return 1
+    confirm="$(ui_input "Supprimer $u" "❗ Le compte $u et TOUT son dossier ($home) seront supprimés définitivement.\n\nTapez le nom du compte pour confirmer :")" || return 1
     if [[ "$confirm" != "$u" ]]; then
         ui_msg "Supprimer $u" "Confirmation incorrecte : opération annulée."
         return 1

@@ -36,7 +36,7 @@ set_sshd_option() {
     log_msg INFO "sshd : $key $value"
     effective="$(get_sshd_option "$key" "$value")"
     if [[ "${effective,,}" != "${value,,}" ]]; then
-        ui_msg "SSH" "⚠️  $key reste à « $effective » : un fichier de /etc/ssh/sshd_config.d/ prend le dessus."
+        ui_msg "SSH" "❗ $key reste à « $effective » : un fichier de /etc/ssh/sshd_config.d/ prend le dessus."
     fi
 }
 
@@ -60,11 +60,11 @@ ssh_menu() {
     fi
     while true; do
         choice="$(ui_menu "SSH" "$(ssh_status_text)" \
-            keys     "🗝️  Clés SSH autorisées" \
+            keys     "🔏 Clés SSH autorisées" \
             port     "🔗 Changer le port" \
             root     "👤 Connexion root (PermitRootLogin)" \
             password "🔑 Authentification par mot de passe" \
-            service  "⏯️  Activer / désactiver le service" \
+            service  "🔘 Activer / désactiver le service" \
             restart  "🔄 Redémarrer le service" \
             close    "🚪 Fermer cette session")" || return 0
         case "$choice" in
@@ -121,7 +121,7 @@ ssh_toggle_root() {
     [[ "$choice" == "$current" ]] && return 0
     if [[ "$choice" != "yes" && "${SUDO_USER:-root}" == "root" ]] && in_ssh_session \
         && [[ ! -s /root/.ssh/authorized_keys ]]; then
-        ui_yesno "Connexion root" "⚠️  Vous êtes connecté en root sans clé SSH.\nCe réglage peut vous empêcher de vous reconnecter.\n\nContinuer ?" || return 0
+        ui_yesno "Connexion root" "❗ Vous êtes connecté en root sans clé SSH.\nCe réglage peut vous empêcher de vous reconnecter.\n\nContinuer ?" || return 0
     fi
     set_sshd_option PermitRootLogin "$choice" && ssh_reload && ui_ok "Connexion root" "PermitRootLogin $choice"
 }
@@ -243,7 +243,7 @@ ssh_key_remove() {
     ui_yesno "Supprimer une clé" "Supprimer cette clé de $u ?\n\n$(ssh_key_label "$key")" || return 0
     if [[ "$u" == "${SUDO_USER:-root}" ]] && in_ssh_session && (( $(ssh_keys_list "$u" | wc -l) == 1 )) \
         && [[ "$(get_sshd_option PasswordAuthentication yes)" == "no" ]]; then
-        ui_yesno "Supprimer une clé" "⚠️  C'est la dernière clé de votre compte et les mots de passe SSH sont désactivés.\nVous ne pourrez plus vous connecter. Continuer ?" || return 0
+        ui_yesno "Supprimer une clé" "❗ C'est la dernière clé de votre compte et les mots de passe SSH sont désactivés.\nVous ne pourrez plus vous connecter. Continuer ?" || return 0
     fi
     tmp="$(mktemp)"
     grep -vxF "$key" "$file" > "$tmp"

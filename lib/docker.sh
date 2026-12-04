@@ -67,9 +67,10 @@ wg_volume() {
 }
 
 wg_web_url() {
-    local scheme="http"
+    local scheme="http" ip
     [[ "$(wg_insecure)" == "false" ]] && scheme="https"
-    echo "$scheme://$(primary_ip || echo localhost):$(wg_web_port)"
+    ip="$(primary_ip)"
+    echo "$scheme://${ip:-localhost}:$(wg_web_port)"
 }
 
 ##############################
@@ -169,7 +170,7 @@ wg_init() {
 Interface web : $scheme://$(primary_ip):$web
 WireGuard : port $udp/udp
 Dossier : $DOCKER_WG_DIR"
-    [[ "$insecure" == "true" ]] && summary+="\n\n⚠️  Interface web en HTTP non chiffré : n'exposez pas le port $web sur Internet."
+    [[ "$insecure" == "true" ]] && summary+="\n\n❗ Interface web en HTTP non chiffré : n'exposez pas le port $web sur Internet."
     ui_yesno "$title" "$summary\n\nCréer la configuration ?" oui || return 0
 
     if ! wg_write_compose "$DOCKER_COMPOSE_FILE" "$version" "$web" "$udp" "$insecure"; then
@@ -320,7 +321,7 @@ wg_change_ports() {
             [[ "$new" == "$udp" ]] && return 0
             cp "$DOCKER_COMPOSE_FILE" "$DOCKER_COMPOSE_FILE.bak"
             sed -i "s/\"$udp:$udp\/udp\"/\"$new:$new\/udp\"/" "$DOCKER_COMPOSE_FILE"
-            ui_msg "$title" "⚠️  Modifiez aussi le port dans l'interface web wg-easy\n(Administration → Interface → Port), puis la redirection sur votre box.\n\nLes configurations clients devront être réimportées."
+            ui_msg "$title" "❗ Modifiez aussi le port dans l'interface web wg-easy\n(Administration → Interface → Port), puis la redirection sur votre box.\n\nLes configurations clients devront être réimportées."
             ;;
     esac
     log_msg INFO "ports modifiés (web=$(wg_web_port) udp=$(wg_udp_port))"
@@ -400,14 +401,28 @@ wg_restore() {
     choice="$(ui_menu "$title" "Choisissez la sauvegarde à restaurer :" "${items[@]}")" || return 0
     file="${backups[choice - 1]}"
 
-    ui_yesno "$title" "⚠️  Les clients et réglages actuels seront REMPLACÉS par ceux de la sauvegarde :\n$(basename "$file")\n\nUne sauvegarde de l'état actuel est faite avant.\n\nContinuer ?" || return 0
+    ui_yesno "$title" "❗ Les clients et réglages actuels seront REMPLACÉS par ceux de la sauvegarde :\n$(basename "$file")\n\nUne sauvegarde de l'état actuel est faite avant.\n\nContinuer ?" || return 0
 
-    wg_backup auto
+    # Copie de travail : la rotation de la sauvegarde préalable peut supprimer la plus ancienne
+    local work safety=""
+    work="$(mktemp)" || return 1
+    cp "$file" "$work"
     image="$(wg_image)"; volume="$(wg_volume)"
-    if ui_run "Restauration" _wg_do_restore "$volume" "$image" "$file"; then
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+        if wg_backup auto; then
+            safety="$(wg_list_backups | head -n1)"
+        elif ! ui_yesno "$title" "❗ La sauvegarde de l'état actuel a échoué.\n\nEn continuant, les clients actuels seront perdus si la restauration échoue.\n\nContinuer quand même ?"; then
+            rm -f "$work"; return 1
+        fi
+    fi
+    if ui_run "Restauration" _wg_do_restore "$volume" "$image" "$work"; then
         log_msg INFO "restauration : $file"
         ui_ok "$title" "Sauvegarde restaurée et service relancé."
+    elif [[ -n "$safety" ]] && _wg_do_restore "$volume" "$image" "$safety" >/dev/null 2>&1; then
+        log_msg ERROR "restauration de $file échouée, état précédent remis"
+        ui_error "$title" "La restauration a échoué : l'état précédent a été remis en place."
     else
         ui_error "$title" "La restauration a échoué. Une sauvegarde de l'état précédent se trouve dans $WG_BACKUP_DIR."
     fi
+    rm -f "$work"
 }
