@@ -1,5 +1,11 @@
 # 📦 Wireguard Easy Script
 
+### [1.3.0] - 2026-12-04
+
+
+#### 🔄 Modifié
+- Signature des versions activée : le script refuse toute version non signée
+
 ### [1.2.0] - 2026-12-04
 
 #### ✅ Ajouté
