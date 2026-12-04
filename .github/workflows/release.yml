@@ -1,0 +1,61 @@
+name: Release
+
+# Lancement manuel : Actions → Release → Run workflow.
+# La signature se fait dans l'environnement « release » : elle attend l'approbation de l'administrateur
+# et lit la clé dans ses secrets (WG_SIGNING_KEY, WG_SIGNING_PASSPHRASE).
+on:
+  workflow_dispatch:
+    inputs:
+      type:
+        description: "Type de version"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      ajoute:
+        description: "Ajouté (facultatif, séparer par ;)"
+        required: false
+      modifie:
+        description: "Modifié (facultatif, séparer par ;)"
+        required: false
+      corrige:
+        description: "Corrigé (facultatif, séparer par ;) — tout vide : titres des commits"
+        required: false
+
+concurrency: release
+
+jobs:
+  verifications:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Syntaxe bash
+        run: for f in *.sh lib/*.sh lib_admin/*.sh .github/scripts/*.sh; do bash -n "$f"; done
+      - name: ShellCheck (erreurs)
+        run: shellcheck --severity=error --shell=bash *.sh lib/*.sh lib_admin/*.sh .github/scripts/*.sh
+
+  release:
+    needs: verifications
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Identité git (adresse noreply)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Version, CHANGELOG, SHA256SUMS et signature
+        # Saisies passées par l'environnement, jamais insérées dans le script (pas d'injection)
+        env:
+          AJOUTE: ${{ inputs.ajoute }}
+          MODIFIE: ${{ inputs.modifie }}
+          CORRIGE: ${{ inputs.corrige }}
+          WG_SIGNING_KEY: ${{ secrets.WG_SIGNING_KEY }}
+          WG_SIGNING_PASSPHRASE: ${{ secrets.WG_SIGNING_PASSPHRASE }}
+        run: bash .github/scripts/release.sh "${{ inputs.type }}"
+      - name: Publication (main et tag ensemble)
+        run: git push --atomic origin HEAD:main "refs/tags/v$(cat version.txt)"

@@ -122,8 +122,28 @@ L'interface utilise whiptail. Pour forcer le mode texte simple : `WG_UI=text`.
 
 - `deploy_vm.sh` : copie la version locale sur une VM de test par SSH
   (`./deploy_vm.sh -r admin root@IP`)
-- `update_changelog.ps1` : changelog, numéro de version, `SHA256SUMS`, tag et push
-- La CI vérifie la syntaxe (ShellCheck) et, sur les tags, `SHA256SUMS` et `version.txt`
+- La CI vérifie la syntaxe (ShellCheck) et, sur les tags, `SHA256SUMS`, sa signature et `version.txt`
+
+### Publier une version
+
+GitHub → **Actions** → **Release** → **Run workflow** : choisir le type (patch, minor,
+major) et, si besoin, les notes du CHANGELOG (éléments séparés par `;`). Sans notes, le
+CHANGELOG reprend les titres des commits depuis la version précédente.
+
+Le workflow vérifie le code, puis **attend votre approbation** (environnement `release`)
+avant de signer `SHA256SUMS` et de pousser `main` et le tag ensemble. Il refuse de
+publier sans signature valide. La logique est dans `.github/scripts/release.sh`.
+
+Mise en place, une seule fois (clé de signature : voir le README de la console) :
+
+```powershell
+$R = "tarekounet34/Wireguard-easy-script"
+Get-Content -Raw "$HOME\wges-signing.pem" | gh secret set WG_SIGNING_KEY --env release -R $R
+gh secret set WG_SIGNING_PASSPHRASE --env release -R $R    # demande la phrase de passe
+```
+
+La clé privée est alors chez GitHub : protégez le compte par une clé physique ou une
+passkey. Qui contrôle le compte peut publier une version signée.
 
 ## Licence
 
