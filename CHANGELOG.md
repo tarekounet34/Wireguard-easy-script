@@ -1,5 +1,30 @@
 # 📦 Wireguard Easy Script
 
+### [1.2.0] - 2026-12-04
+
+#### ✅ Ajouté
+- Dépôt public : installation directe depuis GitHub sans jeton, ou par la console de votre prestataire (jeton client wges_…)
+- Console : sauvegarde quotidienne de wg-easy envoyée à la console, restauration à distance vérifiée (archive et empreinte)
+- Console : commandes à distance (sauvegarde, occupation du disque, mise à jour du système, redémarrage, test de débit, restauration)
+- Rapport : remplissage du disque, état de wg-easy, redémarrage en attente, version du système
+- Fail2ban pour l'interface web de wg-easy 15
+- Signature des versions (SHA256SUMS.sig), active dès que la clé publique est renseignée
+- Version du script jointe au résultat de chaque commande
+
+#### 🔄 Modifié
+- Le jeton n'est plus envoyé qu'à la console, jamais à GitHub ; il n'apparaît plus avec ps (curl -K, sudo --preserve-env)
+- Jeton refusé en HTTP hors réseau privé, redirections vers HTTP refusées
+- Déploiement de wg-easy : la console est prévenue au début, le script attend que WireGuard réponde
+- Boîtes de dialogue ajustées au texte affiché, y compris sur écran étroit ; emojis alignés sur le bord des boîtes
+
+#### 🐛 Corrigé
+- Restauration : arrêt si la sauvegarde de l'état actuel échoue, retour à l'état précédent si la restauration échoue
+- Fail2ban surveillait l'ancien journal après la recréation du container wg-easy
+- Commandes de la console marquées envoyées à l'ouverture du menu sans être exécutées
+- Test de débit ignoré sur une machine en français (virgule décimale)
+- Résultat de commande jamais transmis quand un accent tombait à la coupure de 60 000 caractères
+- Consigne de remise à zéro et bouton Quitter masqués dans certaines boîtes
+
 ### [1.0.0] - 2026-10-31
 
 #### ✅ Ajouté
