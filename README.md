@@ -25,13 +25,18 @@ Sur une Debian (12 ou 13), en root :
 apt-get install -y curl
 mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
 read -rs -p "Jeton GitHub : " WG_GITHUB_TOKEN && export WG_GITHUB_TOKEN && echo
-curl -fsSLO -H "Authorization: token $WG_GITHUB_TOKEN"   https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
+curl -fsSLO -K <(printf 'header = "Authorization: token %s"\n' "$WG_GITHUB_TOKEN") \
+  https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
 bash admin_menu.sh
 ```
 
-Le jeton est enregistré dans `/etc/wireguard-easy-script/token` (lisible par root
+Le jeton n'apparaît nulle part en clair : `read -s` ne l'affiche pas et ne le
+garde pas dans l'historique, et `curl -K` le lit par un descripteur au lieu de la
+ligne de commande (invisible avec `ps`).
+
+Il est enregistré dans `/etc/wireguard-easy-script/token` (lisible par root
 seulement), puis copié chez chaque utilisateur qui reçoit le gestionnaire
-WireGuard. Il se change dans **Système → Jeton GitHub**.
+WireGuard. Il se change dans **Système → Accès aux mises à jour**.
 
 Au premier lancement, le script télécharge le reste du projet depuis la dernière
 version publiée et vérifie chaque fichier avec `SHA256SUMS`. Il propose ensuite
