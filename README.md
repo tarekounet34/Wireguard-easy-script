@@ -15,28 +15,44 @@ dépôt : [Wireguard-easy-console](https://github.com/tarekounet34/Wireguard-eas
 
 ## Installation
 
-Le dépôt est privé : il faut un **jeton GitHub en lecture seule**.
-Créez-le dans GitHub → Settings → Developer settings → Fine-grained tokens :
-dépôt `Wireguard-easy-script` uniquement, permission **Contents : Read-only**.
+Sur une Debian (12 ou 13), en root.
 
-Sur une Debian (12 ou 13), en root :
+### Avec la console de votre prestataire (recommandé)
+
+Votre prestataire vous fournit l'adresse de sa console et un **jeton client** (`wges_…`).
+La console vous envoie les mises à jour au bon moment (version validée, fenêtre de
+maintenance), reçoit l'état de la machine et ses sauvegardes, et permet le support à distance.
 
 ```bash
 apt-get install -y curl
 mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
-read -rs -p "Jeton GitHub : " WG_GITHUB_TOKEN && export WG_GITHUB_TOKEN && echo
+read -rs -p "Jeton client : " WG_GITHUB_TOKEN && export WG_GITHUB_TOKEN && echo
+export WG_DIST_URL=https://console.exemple.fr       # adresse fournie par le prestataire
 curl -fsSLO -K <(printf 'header = "Authorization: token %s"\n' "$WG_GITHUB_TOKEN") \
-  https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
+  "$WG_DIST_URL/raw/main/admin_menu.sh"
 bash admin_menu.sh
 ```
 
 Le jeton n'apparaît nulle part en clair : `read -s` ne l'affiche pas et ne le
 garde pas dans l'historique, et `curl -K` le lit par un descripteur au lieu de la
-ligne de commande (invisible avec `ps`).
+ligne de commande (invisible avec `ps`). La variable s'appelle `WG_GITHUB_TOKEN`
+pour des raisons historiques : elle porte le jeton client.
 
-Il est enregistré dans `/etc/wireguard-easy-script/token` (lisible par root
-seulement), puis copié chez chaque utilisateur qui reçoit le gestionnaire
-WireGuard. Il se change dans **Système → Accès aux mises à jour**.
+L'adresse et le jeton sont enregistrés dans `/etc/wireguard-easy-script/` (lisible
+par root seulement), puis copiés chez chaque utilisateur qui reçoit le gestionnaire
+WireGuard. Ils se changent dans **Système → Accès aux mises à jour**.
+
+### Directement depuis GitHub
+
+Sans console : le dépôt est public, aucun jeton n'est nécessaire. Les mises à jour
+arrivent dès leur publication, sans rapport ni support à distance.
+
+```bash
+apt-get install -y curl
+mkdir -p /opt/wireguard-easy-script && cd /opt/wireguard-easy-script
+curl -fsSLO https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script/main/admin_menu.sh
+bash admin_menu.sh
+```
 
 Au premier lancement, le script télécharge le reste du projet depuis la dernière
 version publiée et vérifie chaque fichier avec `SHA256SUMS`. Il propose ensuite

@@ -53,7 +53,7 @@ system_cleanup() {
 ##############################
 #   ACCÈS AUX MISES À JOUR   #
 ##############################
-# Serveur de distribution (jeton client) ou GitHub direct (jeton GitHub).
+# Serveur de distribution (jeton client) ou GitHub direct (dépôt public, sans jeton).
 
 SYSTEM_CONFIG_DIR="/etc/wireguard-easy-script"
 SYSTEM_TOKEN_FILE="$SYSTEM_CONFIG_DIR/token"
@@ -139,7 +139,11 @@ Continuer ?"; then
                 ui_ok "Serveur" "Source des mises à jour : ${DIST_URL:-GitHub}.\nPensez à enregistrer le jeton correspondant."
                 ;;
             set)
-                token="$(ui_password "Jeton" "Collez le jeton fourni (wges_... pour le serveur, github_pat_... pour GitHub) :")" || continue
+                if [[ -z "$DIST_URL" ]]; then
+                    ui_msg "Jeton" "Sans console, aucun jeton n'est nécessaire : le dépôt GitHub est public.\n\nRenseignez d'abord le serveur de distribution fourni par votre prestataire."
+                    continue
+                fi
+                token="$(ui_password "Jeton" "Collez le jeton client fourni par votre prestataire (wges_...) :")" || continue
                 token="$(tr -d '\r\n ' <<< "$token")"
                 [[ -n "$token" ]] || continue
                 if ! token_test "$token"; then

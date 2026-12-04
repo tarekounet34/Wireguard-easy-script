@@ -38,7 +38,7 @@ APP_FILES=(config_wg.sh version.txt CHANGELOG.md WG_EASY_VERSION
            lib/core.sh lib/ui.sh lib/utils.sh lib/docker.sh lib/menu.sh)
 APP_MODULES=(lib/core.sh lib/ui.sh lib/utils.sh lib/docker.sh lib/menu.sh)
 
-# Jeton d'accès : jeton client du serveur de distribution, ou jeton GitHub
+# Jeton d'accès : jeton client du serveur de distribution (le dépôt GitHub est public)
 # (variable WG_GITHUB_TOKEN, sinon fichier « token » du compte, sinon système)
 github_token() {
     if [[ -n "${WG_GITHUB_TOKEN:-}" ]]; then echo "$WG_GITHUB_TOKEN"; return; fi
@@ -55,8 +55,9 @@ url_is_safe() {
 # Télécharge une URL sur stdout. Code de retour = celui de curl (0 = succès).
 fetch_url() {
     local token=""
-    # Le jeton n'est envoyé qu'au serveur de distribution ou à GitHub
-    [[ "$1" == "$RAW_BASE_URL"/* || ( -n "$DIST_URL" && "$1" == "$DIST_URL"/* ) ]] && url_is_safe "$DIST_URL" && token="$(github_token)"
+    # Le jeton n'est envoyé qu'au serveur de distribution. Jamais à GitHub : le dépôt est public,
+    # et un ancien jeton GitHub expiré y ferait refuser les téléchargements
+    [[ -n "$DIST_URL" && "$1" == "$DIST_URL"/* ]] && url_is_safe "$DIST_URL" && token="$(github_token)"
     if command -v curl >/dev/null 2>&1; then
         # Le jeton passe par stdin (-K -) : il n'apparaît pas dans la liste des processus
         { [[ -n "$token" ]] && printf 'header = "Authorization: token %s"\n' "$token"; } \

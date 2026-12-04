@@ -119,12 +119,10 @@ Administrateur : Système → Accès aux mises à jour."
                     echo "Accès refusé par la console : jeton inconnu, révoqué ou expiré.
 Demandez un nouveau jeton à votre prestataire."
                 fi
-            elif [[ -z "$(github_token)" ]]; then
-                echo "Accès refusé par GitHub : le dépôt est privé et aucun jeton n'est configuré.
-Administrateur : Système → Accès aux mises à jour."
             else
-                echo "Accès refusé par GitHub : le jeton est invalide, expiré,
-ou n'a pas accès au dépôt (droit Contents : lecture)."
+                # Dépôt public, aucun jeton envoyé à GitHub : seul un fichier absent est refusé
+                echo "Fichier introuvable sur GitHub : version pas encore publiée,
+ou dépôt déplacé. Réessayez plus tard."
             fi ;;
         35|51|60|77)
             echo "Connexion sécurisée refusée (certificat).\nVérifiez la date de la machine : $(date '+%d/%m/%Y %H:%M')\nAdministrateur : apt install -y ca-certificates" ;;
