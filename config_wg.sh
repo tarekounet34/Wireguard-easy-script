@@ -17,7 +17,7 @@ cd "$SCRIPT_DIR" || exit 1
 DEFAULT_DIST_URL=""
 # Clé publique de signature des versions (une ligne, sans les lignes BEGIN/END).
 # Une fois renseignée, toute version sans signature valide est refusée. Identique dans admin_menu.sh.
-WG_SIGNING_PUBKEY=""
+WG_SIGNING_PUBKEY="MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEhG4JxuZitgJNS4MzuUcJD2wJ504N+t15g/Zf2I6+/o6DfoIrmHtGXn+R1C57YZYgBuq0vLjNbp2VprXVaInRTA=="
 GITHUB_RAW_URL="https://raw.githubusercontent.com/tarekounet34/Wireguard-easy-script"
 CONFIG_DIRS=("$HOME/.config/wireguard-easy-script" /etc/wireguard-easy-script)
 
