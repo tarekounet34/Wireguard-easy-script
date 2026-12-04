@@ -210,8 +210,10 @@ report_wg_stats() {
 }
 report_vpn_clients() { read -r n _ < <(report_wg_stats); echo "${n:-0}"; }
 
+# report_json [0] : avec 0, la console ne doit envoyer aucune consigne (commandes,
+# mise à jour, sauvegarde) car le script ne les exécutera pas
 report_json() {
-    local wg peers up rx tx disk running wg_running=-1 reboot=0 reboot_since=0 os_id os_version
+    local actions="${1:-1}" wg peers up rx tx disk running wg_running=-1 reboot=0 reboot_since=0 os_id os_version
     # Redémarrage en attente (mise à jour du noyau...) et depuis quand : la console alerte s'il traîne
     if [[ -f /var/run/reboot-required ]]; then
         reboot=1; reboot_since="$(stat -c %Y /var/run/reboot-required 2>/dev/null || echo 0)"
@@ -227,10 +229,10 @@ report_json() {
         running="$(docker inspect -f '{{.State.Running}}' wg-easy 2>/dev/null)"
         if [[ "$running" == "true" ]]; then wg_running=1; else wg_running=0; fi
     fi
-    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s","disk_percent":%d,"wg_running":%d,"reboot_required":%d,"reboot_since":%d,"os_id":"%s","os_version":"%s"}' \
+    printf '{"machine_id":"%s","hostname":"%s","script_version":"%s","wg_easy_version":"%s","accounts":%d,"vpn_clients":%d,"vpn_connected":%d,"rx_bytes":%s,"tx_bytes":%s,"wg_update_result":"%s","disk_percent":%d,"wg_running":%d,"reboot_required":%d,"reboot_since":%d,"os_id":"%s","os_version":"%s","actions":%d}' \
         "$(report_machine_id)" "$(hostname | tr -cd 'A-Za-z0-9.-')" "$(app_version)" "$wg" \
         "$(report_accounts)" "${peers:-0}" "${up:-0}" "${rx:-0}" "${tx:-0}" \
-        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")" "${disk:--1}" "$wg_running" "$reboot" "${reboot_since:-0}" "$os_id" "$os_version"
+        "$(tr -cd 'A-Za-z0-9 .:>_-' <<< "${WG_UPDATE_RESULT:-}")" "${disk:--1}" "$wg_running" "$reboot" "${reboot_since:-0}" "$os_id" "$os_version" "$actions"
 }
 
 report_summary() {
@@ -244,7 +246,8 @@ report_summary() {
 REPORT_STATUS_FILE="$SYSTEM_CONFIG_DIR/console-status"
 
 send_report() {
-    local token response rc client
+    local token response rc client actions=1
+    [[ "${1:-}" == "--no-actions" ]] && actions=0
     [[ -n "$DIST_URL" ]] || return 0
     if ! url_is_safe "$DIST_URL"; then
         _report_status err "adresse non chiffrée refusée : utilisez https://"; return 1
@@ -258,13 +261,13 @@ send_report() {
     fi
     # Jeton via stdin : invisible dans la liste des processus
     response="$(printf 'header = "Authorization: token %s"\n' "$token" \
-        | curl -K - -fsS -m 10 -H 'Content-Type: application/json' -d "$(report_json)" \
+        | curl -K - -fsS -m 10 -H 'Content-Type: application/json' -d "$(report_json "$actions")" \
             "$DIST_URL/api/report" 2>/dev/null)"
     rc=$?
     client="$(sed -n 's/.*"client"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$response")"
     if (( rc == 0 )) && [[ -n "$client" ]]; then
         _report_status ok "$client"
-        [[ "${1:-}" == "--no-actions" ]] || report_apply_actions "$response"
+        (( actions )) && report_apply_actions "$response"
         return 0
     fi
     local reason; reason="$(fetch_error_reason "$DIST_URL/api/report")"
@@ -356,6 +359,9 @@ json_escape() {
 
 report_command_result() {
     local id="$1" rc="$2" output="$3" token ok=false
+    # Coupe en caractères, pas en octets : sous systemd (locale C), une lettre accentuée coupée
+    # donnait un JSON invalide, refusé par la console
+    local LC_ALL=C.UTF-8
     (( rc == 0 )) && ok=true
     token="$(read_config token)"
     # Jeton par un descripteur (invisible dans la liste des processus), résultat sur stdin
@@ -561,7 +567,8 @@ remote_speedtest() {
     rm -f "$tmp"
     down="$(awk -v b="$down" 'BEGIN { printf "%d", b * 8 / 1000 }')"
     up="$(awk -v b="${up_rate:-0}" 'BEGIN { printf "%d", b * 8 / 1000 }')"
-    ping_ms="$(awk -v s="${connect:-0}" 'BEGIN { printf "%.1f", s * 1000 }')"
+    # Point décimal imposé : en locale française, awk écrirait « 12,3 » et la console ignorerait la mesure
+    ping_ms="$(LC_NUMERIC=C awk -v s="${connect:-0}" 'BEGIN { printf "%.1f", s * 1000 }')"
     echo "Réception depuis la console : $((down / 1000)) Mbit/s ($(( ${down_bytes%.*} / 1048576 )) Mo)"
     echo "Envoi vers la console : $((up / 1000)) Mbit/s"
     echo "Connexion à la console : $ping_ms ms"
