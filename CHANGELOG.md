@@ -1,5 +1,10 @@
 # 📦 Wireguard Easy Script
 
+### [1.3.1] - 2026-12-04
+
+#### 🔄 Modifié
+- Release par GitHub Actions, signée après approbation
+
 ### [1.3.0] - 2026-12-04
 
 
