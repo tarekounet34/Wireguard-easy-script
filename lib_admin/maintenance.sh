@@ -343,7 +343,7 @@ report_run_commands() {
             reboot) output="$(remote_reboot 2>&1)"; rc=$? ;;
             speedtest) output="$(remote_speedtest 2>&1)"; rc=$? ;;
             restore_wg) output="$(remote_restore_wg "$id" 2>&1)"; rc=$? ;;
-            *) output="Commande inconnue de cette version du script : $cmd"; rc=1 ;;
+            *) output="Commande inconnue du script $(app_version) : $cmd (mettez le script à jour)"; rc=1 ;;
         esac
         log_msg INFO "commande console $id ($cmd) : code $rc"
         report_command_result "$id" "$rc" "$output"
@@ -365,7 +365,7 @@ report_command_result() {
     (( rc == 0 )) && ok=true
     token="$(read_config token)"
     # Jeton par un descripteur (invisible dans la liste des processus), résultat sur stdin
-    printf '{"ok":%s,"output":"%s"}' "$ok" "$(json_escape "${output:0:60000}")" \
+    printf '{"ok":%s,"script_version":"%s","output":"%s"}' "$ok" "$(json_escape "$(app_version)")" "$(json_escape "${output:0:60000}")" \
         | curl -K <(printf 'header = "Authorization: token %s"\n' "$token") -fsS -m 20 \
             -H 'Content-Type: application/json' --data-binary @- \
             "$DIST_URL/api/commands/$id/result" >/dev/null 2>&1 \
